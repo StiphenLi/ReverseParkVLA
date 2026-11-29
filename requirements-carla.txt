@@ -1,0 +1,3 @@
+-r requirements.txt
+numpy<2
+carla==0.9.15

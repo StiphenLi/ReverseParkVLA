@@ -1,0 +1,148 @@
+"""Dedicated CARLA session with a generated flat proving ground and two cameras."""
+import math
+from queue import Empty,Queue
+import numpy as np
+from .core import Parking, DT,L,MAX_SPEED,MAX_STEER,NEIGHBOURS, rectangle
+
+ROAD="""<OpenDRIVE><header revMajor="1" revMinor="4" name="parking" version="1.0" date="" north="0" south="0" east="0" west="0"/>
+<road name="test" length="120" id="1" junction="-1"><link/><planView>
+<geometry s="0" x="0" y="0" hdg="0" length="120"><line/></geometry></planView>
+<elevationProfile><elevation s="0" a="0" b="0" c="0" d="0"/></elevationProfile>
+<lanes><laneSection s="0"><left><lane id="1" type="driving" level="false"><link/>
+<width sOffset="0" a="18" b="0" c="0" d="0"/></lane></left>
+<center><lane id="0" type="none" level="false"><link/></lane></center>
+<right><lane id="-1" type="driving" level="false"><link/><width sOffset="0" a="18" b="0" c="0" d="0"/></lane></right>
+</laneSection></lanes></road></OpenDRIVE>"""
+
+class CarlaParking(Parking):
+    def __init__(self,host,port):
+        import carla
+        self.c=carla
+        client=carla.Client(host,port)
+        client.set_timeout(30.)
+        self.world=client.generate_opendrive_world(ROAD)
+        self.old_settings=self.world.get_settings()
+        settings=self.world.get_settings()
+        settings.synchronous_mode=True
+        settings.fixed_delta_seconds=DT
+        settings.substepping=True
+        settings.max_substeps=10
+        settings.max_substep_delta_time=.01
+        self.world.apply_settings(settings)
+        self.actors=[]
+        self.sensors=[]
+        self.queues=[]
+        self.contacts=Queue()
+
+    def transform(self,q,z=.55):
+        return self.c.Transform(self.c.Location(x=60+float(q[0]),y=-float(q[1]),z=z),
+                                self.c.Rotation(yaw=-math.degrees(q[2])))
+
+    def clear(self):
+        for actor in self.sensors:
+            if actor.is_alive: actor.stop()
+        for actor in reversed(self.actors):
+            if actor.is_alive: actor.destroy()
+        self.actors=[]; self.sensors=[]; self.queues=[]
+        self.contacts=Queue()
+
+    def spawn(self,bp,transform,parent=None):
+        actor=self.world.spawn_actor(bp,transform,attach_to=parent)
+        self.actors.append(actor)
+        return actor
+
+    def reset(self,seed):
+        self.clear()
+        super().reset(seed)
+        lib=self.world.get_blueprint_library()
+        bp=lib.find("vehicle.tesla.model3")
+        self.parked=[]
+        for x in NEIGHBOURS:
+            car=self.spawn(bp,self.transform([x,-1.88,np.pi/2]))
+            self.parked.append(car)
+            car.set_simulate_physics(False)
+        q=self.state.q.copy()
+        q[:2]+=1.17*np.array([np.cos(q[2]),np.sin(q[2])])
+        self.ego=self.spawn(bp,self.transform(q))
+        wheels=self.ego.get_physics_control().wheels
+        self.wheel_limit=math.radians(max(w.max_steer_angle for w in wheels))
+        camera_bp=lib.find("sensor.camera.rgb")
+        for k,v in (("image_size_x","224"),("image_size_y","224"),("fov","100")):
+            camera_bp.set_attribute(k,v)
+        for x,yaw in ((1.45,0.),(-1.65,180.)):
+            mount=self.c.Transform(self.c.Location(x=x,z=1.48),self.c.Rotation(pitch=-13,yaw=yaw))
+            sensor=self.spawn(camera_bp,mount,self.ego)
+            queue=Queue()
+            sensor.listen(queue.put)
+            self.queues.append(queue); self.sensors.append(sensor)
+        collision=self.spawn(lib.find("sensor.other.collision"),self.c.Transform(),self.ego)
+        collision.listen(self.contacts.put)
+        self.sensors.append(collision)
+        self.reverse=False
+        self.ego.apply_control(self.c.VehicleControl(brake=1.))
+        # Mark the target bay on the ground in the RGB viewport.
+        from .core import BAY
+        for a,b in zip(BAY,np.roll(BAY,-1,axis=0)):
+            def point(x): return self.c.Location(x=60+float(x[0]),y=-float(x[1]),z=.035)
+            self.world.debug.draw_line(point(a),point(b),thickness=.06,color=self.c.Color(255,255,255),life_time=24.)
+        for _ in range(12): self.tick()
+        self.read_pose()
+        return self.obs()
+
+    def tick(self):
+        frame=self.world.tick()
+        self.rgb=[]
+        for queue in self.queues:
+            while True:
+                image=queue.get(timeout=12)
+                if image.frame>=frame: break
+            if image.frame!=frame: raise RuntimeError("camera frame mismatch")
+            bgra=np.frombuffer(image.raw_data,dtype=np.uint8).reshape(image.height,image.width,4)
+            self.rgb.append(bgra[:,:,:3][:,:,::-1].copy())
+
+    def images(self): return tuple(self.rgb)
+
+    def read_pose(self):
+        tf=self.ego.get_transform()
+        yaw=-math.radians(tf.rotation.yaw)
+        vec=np.array([np.cos(yaw),np.sin(yaw)])
+        pos=np.array([tf.location.x-60,-tf.location.y])-1.17*vec
+        v=self.ego.get_velocity()
+        self.state.q=np.array([*pos,yaw])
+        self.state.speed=float(np.dot(vec,[v.x,-v.y]))
+
+    def step(self,action):
+        cmd=np.clip(action,-1,1)
+        desired=float(cmd[1]*MAX_SPEED)
+        if abs(self.state.speed)<.08 and abs(desired)>.035:
+            self.reverse=desired<0
+        switching=(desired<-.035 and not self.reverse) or (desired>.035 and self.reverse)
+        err=abs(desired)-abs(self.state.speed)
+        throttle=0 if switching else float(np.clip(.8*err,0,1))
+        brake=1. if switching or abs(desired)<.035 else float(np.clip(-.65*err,0,1))
+        steer=float(np.clip(-cmd[0]*MAX_STEER/max(self.wheel_limit,1e-3),-1,1))
+        self.ego.apply_control(self.c.VehicleControl(throttle=throttle,brake=brake,steer=steer,reverse=self.reverse))
+        self.tick()
+        self.read_pose()
+        self.state.steer=-steer*self.wheel_limit
+        bb=self.ego.bounding_box
+        tf=self.ego.get_transform()
+        center=tf.transform(bb.location)
+        body=rectangle([center.x-60,-center.y],self.state.q[2],2*bb.extent.x,2*bb.extent.y)
+        hit=False
+        while True:
+            try: ev=self.contacts.get_nowait()
+            except Empty: break
+            if ev.other_actor.type_id.startswith(("vehicle.","walker.","static.")) and "road" not in ev.other_actor.type_id:
+                hit=True
+        from .core import overlap
+        for car in self.parked:
+            t=car.get_transform()
+            box=car.bounding_box
+            c=t.transform(box.location)
+            hit |= overlap(body,rectangle([c.x-60,-c.y],-math.radians(t.rotation.yaw),2*box.extent.x,2*box.extent.y))
+        return self.score(hit,body)
+
+    def close(self):
+        self.clear()
+        self.world.apply_settings(self.old_settings)

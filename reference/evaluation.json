@@ -1,0 +1,18 @@
+{
+  "nominal": {
+    "success": 1.0,
+    "collision": 0.0,
+    "timeout": 0.0,
+    "center_error_m": 0.11439666256228173,
+    "heading_deg": 0.4288082056609942,
+    "steps": 128.6
+  },
+  "residual": {
+    "success": 0.0,
+    "collision": 1.0,
+    "timeout": 0.0,
+    "center_error_m": 2.153291973907315,
+    "heading_deg": 23.084793571082436,
+    "steps": 157.5
+  }
+}
