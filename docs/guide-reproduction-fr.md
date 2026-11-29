@@ -235,39 +235,31 @@ Vérifier les succès de l’expert avant de collecter à grande échelle. Les f
 
 ### 5. Adapter le véritable π0.5
 
-Sur Linux avec GPU compatible JAX, utiliser l’environnement officiel openpi et le commit ci-dessous. Le modèle préentraîné et les données CARLA sont des entrées externes. La mémoire nécessaire dépend du batch et du matériel. La documentation openpi donne ses estimations pour l’adaptation LoRA. Les trois commandes de préparation et d’entraînement utilisent le même identifiant de dataset et le même dossier de travail. Les exemples supposent deux clones voisins, `pi05-autonomous-parking` et `openpi`, et une variable `PARK` pointant vers le premier. [Installation et checkpoints openpi](https://github.com/Physical-Intelligence/openpi/tree/215abfb217dbac7d5f1273282331b9b1866c0479)
+Sur Linux avec un GPU compatible JAX, installer `uv` et exécuter les commandes depuis la racine de ce dépôt. Le moteur π0.5, son client, les scripts JAX et le fichier `uv.lock` sont fournis dans `vendor/openpi`. Le lanceur crée l’environnement dans ce dossier et réserve `runs/lerobot` au jeu d’entraînement. La première préparation télécharge les dépendances, le tokenizer et les poids à leurs étapes respectives. [Provenance et licences](../vendor/ORIGINS.md)
 
 ```bash
-# Depuis le répertoire qui contient le clone du projet
-export PARK="$PWD/pi05-autonomous-parking"
-git clone --recurse-submodules https://github.com/Physical-Intelligence/openpi.git
-cd openpi
-git checkout 215abfb217dbac7d5f1273282331b9b1866c0479
-git submodule update --init --recursive
-GIT_LFS_SKIP_SMUDGE=1 uv sync
-GIT_LFS_SKIP_SMUDGE=1 uv pip install -e .
-export OPENPI="$PWD"
-export HF_LEROBOT_HOME="$PARK/runs/lerobot"
-uv run python "$PARK/pi05_pipeline.py" convert --openpi "$OPENPI" --episodes "$PARK/runs/carla-train/episodes"
-uv run python "$PARK/pi05_pipeline.py" stats --openpi "$OPENPI" --work "$PARK/runs/pi05"
-uv run python "$PARK/pi05_pipeline.py" train --openpi "$OPENPI" --work "$PARK/runs/pi05" --batch 2 --steps 4000
+python scripts/visual_runtime.py setup
+python scripts/visual_runtime.py convert --episodes runs/carla-train/episodes
+python scripts/visual_runtime.py stats --work runs/pi05
+python scripts/visual_runtime.py train --work runs/pi05 --batch 2 --steps 4000
 ```
 
-Le convertisseur écrit les épisodes à 10 Hz au format attendu par la version LeRobot d’openpi. Le schéma réutilise les clés d’images du pipeline LIBERO. Ici `image` est la caméra avant et `wrist_image` transporte la caméra arrière. Les mêmes clés sont utilisées à l’inférence. Les deux actions sont **absolues dans l’espace de commande normalisé**. La transformation en deltas articulaires est désactivée. La normalisation est ajustée sur les épisodes d’entraînement. Les paramètres d’origine proviennent de `pi05_base`. Le code verrouille la révision openpi avant de limiter la perte du champ de vecteurs aux deux canaux supervisés. Il conserve le format de projection du checkpoint. Pour reprendre une campagne interrompue, ajouter `--resume` avec le même nom d’expérience.
+Le modèle utilise dix pas par bloc d’action et deux commandes absolues normalisées. La caméra avant et la caméra arrière occupent les deux entrées visuelles actives. Le modèle JAX spécifique au parking supervise la direction et la vitesse signée. Le filtre d’entraînement met à jour les adaptateurs LoRA de l’expert d’action. Les statistiques sont ajustées sur les démonstrations d’entraînement. Pour reprendre une campagne, fournir le même nom d’expérience et `--resume`.
 
-Choisir un dossier de pas numérique réellement présent sous `runs/pi05/checkpoints/pi05_central_parking/parking_lora`. Vérifier la présence de `params` et `assets`. Lancer le service dans l’environnement openpi en remplaçant la valeur de `CHECKPOINT` par ce dossier :
+Après l’entraînement, sélectionner un dossier de pas sous `runs/pi05/checkpoints/pi05_central_parking/parking_lora` contenant les paramètres et les statistiques. Démarrer le serveur avec ce chemin. Dans un deuxième terminal, les démonstrations réservées permettent de mesurer l’erreur absolue moyenne et la RMSE de chaque commande au premier pas. Utiliser d’autres graines que pour l’entraînement, par exemple une collecte CARLA démarrant à 100000.
 
 ```bash
-uv run python "$PARK/pi05_pipeline.py" serve --openpi "$OPENPI" --work "$PARK/runs/pi05" --checkpoint "$CHECKPOINT" --port 8000
+python scripts/visual_runtime.py serve --checkpoint "$CHECKPOINT"
+python scripts/visual_runtime.py offline --episodes runs/carla-heldout/episodes
 ```
+
 
 ### 6. Apprendre et évaluer le résidu avec π0.5 dans la boucle
 
-Dans l’environnement client Python 3.10 de CARLA, installer aussi le petit client WebSocket depuis **le même clone openpi**. Le serveur de politique écoute sur localhost. Lancer client et serveurs sur la même machine ou établir un accès local aux ports. Sur Windows, remplacer les variables Bash par les chemins correspondants.
+Dans l’environnement client Python 3.10 de CARLA, installer aussi le petit client WebSocket depuis le dossier fourni dans ce dépôt. Le serveur de politique écoute sur localhost. Lancer client et serveurs sur la même machine ou établir un accès local aux ports. Sur Windows, remplacer les variables Bash par les chemins correspondants.
 
 ```bash
-python -m pip install -e "$OPENPI/packages/openpi-client"
-cd "$PARK"
+python -m pip install ./vendor/openpi/packages/openpi-client
 python -m parking.experiment train-rl --backend carla --policy pi05 --steps 30000 --seed 42 --out runs/carla-sac
 python -m parking.experiment evaluate --backend carla --policy pi05 --seed 2000000 --episodes 30 --compare-rl --out runs/carla-sac
 ```

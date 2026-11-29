@@ -1,0 +1,46 @@
+"""Teacher-forced evaluation of first-step steering and speed on held-out camera episodes."""
+import argparse
+import json
+from pathlib import Path
+import numpy as np
+from parking.core import PROMPT
+from parking.visual_data import load_episode
+
+def evaluate(paths, infer):
+    absolute = np.zeros(2)
+    squared = np.zeros(2)
+    frames = 0
+    episodes = 0
+    for path in paths:
+        states, controls, front, rear = load_episode(path)
+        episodes += 1
+        for state, action, cam1, cam2 in zip(states, controls, front, rear):
+            chunk = np.asarray(infer({"observation/state":state, "observation/image":cam1,
+                                      "observation/wrist_image":cam2, "prompt":PROMPT})["actions"])
+            if chunk.ndim != 2 or not len(chunk) or chunk.shape[1]<2 or not np.isfinite(chunk[0,:2]).all():
+                raise ValueError("policy returned an invalid action chunk")
+            error = np.clip(chunk[0,:2], -1, 1) - action
+            absolute += np.abs(error)
+            squared += error**2
+            frames += 1
+    if not frames:
+        raise ValueError("provide at least one held-out episode_*.npz")
+    return dict(episodes=episodes, frames=frames, channels=["steering","signed_speed"],
+                normalized_mae=(absolute/frames).tolist(), normalized_rmse=np.sqrt(squared/frames).tolist())
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--episodes", type=Path, required=True)
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--out", type=Path, default=Path("runs/pi05/offline.json"))
+    args = p.parse_args()
+    from openpi_client.websocket_client_policy import WebsocketClientPolicy
+    client = WebsocketClientPolicy(host=args.host, port=args.port)
+    result = evaluate(sorted(args.episodes.glob("episode_*.npz")), client.infer)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(result, indent=2)+"\n", encoding="utf8")
+    print(json.dumps(result, indent=2))
+
+if __name__ == "__main__":
+    main()
