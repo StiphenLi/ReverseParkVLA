@@ -92,13 +92,19 @@ class CarlaParking(Parking):
     def tick(self):
         frame=self.world.tick()
         self.rgb=[]
+        timestamps=[]
         for queue in self.queues:
             while True:
                 image=queue.get(timeout=12)
                 if image.frame>=frame: break
             if image.frame!=frame: raise RuntimeError("camera frame mismatch")
+            timestamps.append(image.timestamp)
             bgra=np.frombuffer(image.raw_data,dtype=np.uint8).reshape(image.height,image.width,4)
             self.rgb.append(bgra[:,:,:3][:,:,::-1].copy())
+        if not np.allclose(timestamps, timestamps[0], rtol=0, atol=1e-6):
+            raise RuntimeError("camera timestamp mismatch")
+        self.frame=frame
+        self.timestamp=float(timestamps[0])
 
     def images(self): return tuple(self.rgb)
 

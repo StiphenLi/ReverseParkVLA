@@ -17,7 +17,7 @@ def evaluate(paths, infer):
         for state, action, cam1, cam2 in zip(states, controls, front, rear):
             chunk = np.asarray(infer({"observation/state":state, "observation/image":cam1,
                                       "observation/wrist_image":cam2, "prompt":PROMPT})["actions"])
-            if chunk.ndim != 2 or not len(chunk) or chunk.shape[1]<2 or not np.isfinite(chunk[0,:2]).all():
+            if chunk.ndim != 2 or not len(chunk) or chunk.shape[1]!=2 or not np.isfinite(chunk).all():
                 raise ValueError("policy returned an invalid action chunk")
             error = np.clip(chunk[0,:2], -1, 1) - action
             absolute += np.abs(error)

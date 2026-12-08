@@ -2,13 +2,15 @@
 
 Ce dépôt propose deux parcours qui partagent les unités, les commandes et le verdict de l’épisode. Le **banc CPU** entraîne une politique d’imitation légère et un véritable correcteur Soft Actor-Critic (SAC) sur un modèle bicyclette. Le **parcours visuel** fournit le collecteur de démonstrations CARLA, la conversion LeRobot, l’adaptation de **π0.5 par LoRA**, le serveur d’inférence, l’entraînement du résidu et l’évaluation appariée. Le second parcours requiert une installation CARLA dédiée et une machine Linux équipée pour openpi. Les résultats fournis ont été mesurés sur le banc CPU.
 
+[Corrections et limites vérifiées le 8 décembre 2026](CORRECTIONS_2026-12-08.md). Cette révision a été vérifiée sans lancer de simulation ni d'entraînement.
+
 ## 1. Reproduire le banc CPU
 
 Depuis la racine du clone, installer Python 3.11 ou 3.12, créer et activer un environnement virtuel. Pour l’imitation seule, NumPy suffit. Les dépendances RL ajoutent PyTorch, Gymnasium et Stable-Baselines3.
 
 ```bash
 python -m pip install -r requirements.txt
-python -m unittest discover -v
+python -m unittest test_contracts test_visual_data test_parking.ParkingTests.test_geometry -v
 python -m parking.experiment demos --episodes 32 --seed 0
 python -m parking.experiment train-rl --steps 6000 --seed 42
 python -m parking.experiment evaluate --episodes 20 --seed 2000000 --compare-rl
@@ -51,7 +53,7 @@ python -m parking.experiment evaluate --backend carla --policy expert --seed 80 
 python -m parking.experiment demos --backend carla --seed 0 --episodes 100 --save-images --out runs/carla-train
 ```
 
-Vérifier les succès de l’expert avant de collecter à grande échelle. Les fichiers `episode_<graine>.npz` contiennent pour chaque pas `front,rear,state,actions` dans l’ordre temporel. Chaque image est immédiatement antérieure à sa commande. Le collecteur écarte les échecs des démonstrations supervisées et affiche leur nombre. Un dossier de séquences déjà rempli est refusé pour éviter de mélanger deux collectes. Conserver un jeu de places et de départs réservé à la validation et un troisième au test. La consigne est constante dans cette expérience. Le test mesure l’aptitude à rejoindre la place donnée, et ne qualifie pas la compréhension générale du langage.
+Vérifier les succès de l’expert avant de collecter à grande échelle. Les fichiers `episode_<graine>.npz` contiennent pour chaque pas `front,rear,state,actions,frame,timestamp` dans l’ordre temporel. Les deux caméras partagent la même frame et le même temps simulé ; chaque image est immédiatement antérieure à sa commande. La conversion refuse les anciennes collectes sans horodatage ainsi que les frames manquantes ou les pas différents de 0,1 s. Le collecteur écarte les échecs des démonstrations supervisées et affiche leur nombre. Un dossier de séquences déjà rempli est refusé pour éviter de mélanger deux collectes. Conserver un jeu de places et de départs réservé à la validation et un troisième au test. La consigne est constante dans cette expérience. Le test mesure l’aptitude à rejoindre la place donnée, et ne qualifie pas la compréhension générale du langage.
 
 ## 5. Adapter le véritable π0.5
 

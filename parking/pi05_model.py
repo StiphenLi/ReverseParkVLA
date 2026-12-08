@@ -9,6 +9,17 @@ import jax.numpy as jnp
 from openpi.models import model as base_model
 from openpi.models.pi0 import Pi0, make_attn_mask
 from openpi.models.pi0_config import Pi0Config
+from openpi.training.config import LeRobotLiberoDataConfig
+from openpi import transforms
+from parking.visual_data import ParkingOutputs
+
+
+@dataclasses.dataclass(frozen=True)
+class ParkingDataConfig(LeRobotLiberoDataConfig):
+    def create(self, assets_dirs, model_config):
+        config = super().create(assets_dirs, model_config)
+        return dataclasses.replace(config, data_transforms=transforms.Group(
+            inputs=config.data_transforms.inputs, outputs=[ParkingOutputs()]))
 
 @dataclasses.dataclass(frozen=True)
 class ParkingConfig(Pi0Config):

@@ -59,6 +59,7 @@ def demos(args,core):
     for seed in range(args.seed,args.seed+args.episodes):
         core.reset(seed)
         states,commands,front,rear=[],[],[],[]
+        frames,timestamps=[],[]
         while True:
             states.append(core.obs())
             cmd=core.expert()
@@ -66,12 +67,14 @@ def demos(args,core):
             if args.save_images:
                 a,b=core.images()
                 front.append(a); rear.append(b)
+                frames.append(core.frame); timestamps.append(core.timestamp)
             _,result=core.step(cmd)
             if result["terminal"] or result["timeout"]: break
         if result["success"]:
             x.extend(states); y.extend(commands); accepted+=1
             if args.save_images:
-                np.savez_compressed(raw/f"episode_{seed}.npz",state=states,actions=commands,front=front,rear=rear)
+                np.savez_compressed(raw/f"episode_{seed}.npz",state=states,actions=commands,front=front,rear=rear,
+                                    frame=frames,timestamp=timestamps)
     if not x: raise RuntimeError("no successful demonstrations; inspect scenario geometry")
     model=RidgePolicy.fit(np.asarray(x),np.asarray(y))
     if args.backend=="bike":

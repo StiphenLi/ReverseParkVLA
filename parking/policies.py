@@ -38,6 +38,6 @@ class RemotePi:
         obs={"observation/image":front,"observation/wrist_image":rear,
              "observation/state":env.obs(),"prompt":PROMPT}
         a=np.asarray(self.policy.infer(obs)["actions"])
-        if a.ndim!=2 or a.shape[1]<2 or not np.isfinite(a[0,:2]).all():
+        if a.ndim!=2 or not len(a) or a.shape[1]!=2 or not np.isfinite(a).all():
             raise ValueError("invalid action chunk from openpi")
         return np.clip(a[0,:2],-1,1).astype(np.float32)

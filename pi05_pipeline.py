@@ -15,9 +15,12 @@ TASK=PROMPT
 BUNDLED=Path(__file__).resolve().parent/"vendor"/"openpi"
 
 def convert(folder):
-    from lerobot.common.datasets.lerobot_dataset import LeRobotDataset,HF_LEROBOT_HOME
     files=sorted(folder.glob("episode_*.npz"))
     if not files: raise ValueError("no camera episodes; collect successful CARLA demonstrations first")
+    # Validate the whole collection before creating a partially usable dataset.
+    for path in files:
+        load_episode(path, require_timing=True)
+    from lerobot.common.datasets.lerobot_dataset import LeRobotDataset,HF_LEROBOT_HOME
     if (Path(HF_LEROBOT_HOME)/DATASET).exists(): raise FileExistsError("choose a fresh HF_LEROBOT_HOME")
     features={k:{"dtype":"image","shape":(224,224,3),"names":["height","width","channel"]}
               for k in ["image","wrist_image"]}
@@ -37,11 +40,12 @@ def configure(args):
     from openpi.shared import nnx_utils
     from openpi.training import config as cfg
     from openpi.training import optimizer
-    from parking.pi05_model import ParkingConfig
+    from parking.pi05_model import ParkingConfig, ParkingDataConfig
     base=cfg.get_config("pi05_libero")
     model=ParkingConfig(pi05=True,action_horizon=10,discrete_state_input=True,
                     action_expert_variant="gemma_300m_lora")
-    cfg_data=replace(base.data,repo_id=DATASET,extra_delta_transform=False)
+    cfg_data=ParkingDataConfig(repo_id=DATASET,base_config=base.data.base_config,
+                               extra_delta_transform=False)
     config=replace(base,name=NAME,model=model,data=cfg_data,batch_size=args.batch,
                    exp_name=args.experiment,num_train_steps=args.steps,ema_decay=None,
                    freeze_filter=nnx.Not(nnx_utils.PathRegex(".*lora.*")),

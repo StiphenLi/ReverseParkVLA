@@ -106,7 +106,10 @@ class Parking:
         st=self.state
         st.step+=1
         poly=footprint(st.q) if body is None else body
-        st.contact=bool(st.contact or extra_contact or any(overlap(poly,o) for o in obstacles()))
+        # CARLA supplies its measured body and checks actual actor bounding boxes.
+        # Its Tesla dimensions need not match the synthetic bicycle obstacles.
+        cpu_contact=body is None and any(overlap(poly,o) for o in obstacles())
+        st.contact=bool(st.contact or extra_contact or cpu_contact)
         inside=bool(np.all(poly>=BAY.min(0)) and np.all(poly<=BAY.max(0)))
         heading=abs(wrap(st.q[2]-GOAL[2]))
         st.settled=st.settled+1 if inside and heading<=np.deg2rad(8) and abs(st.speed)<.055 else 0
