@@ -12,6 +12,12 @@ PROMPT="Reverse into the marked central bay and stop."
 BAY=np.array([[-1.48,-4.45],[1.48,-4.45],[1.48,.98],[-1.48,.98]])
 NEIGHBOURS=(-3.,3.)
 
+def validate_action(action):
+    action = np.asarray(action, dtype=np.float32)
+    if action.shape != (2,) or not np.isfinite(action).all():
+        raise ValueError("expected two finite controls: steering, signed speed")
+    return np.clip(action, -1, 1)
+
 def wrap(a):
     return (a+np.pi)%(2*np.pi)-np.pi
 
@@ -94,7 +100,7 @@ class Parking:
 
     def step(self,normalized):
         st=self.state
-        u=np.clip(normalized,-1,1)
+        u=validate_action(normalized)
         target=u[1]*MAX_SPEED
         speed=st.speed+np.clip(target-st.speed,-.9*DT,.9*DT)
         steer=st.steer+np.clip(u[0]*MAX_STEER-st.steer,-1.2*DT,1.2*DT)

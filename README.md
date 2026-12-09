@@ -2,7 +2,16 @@
 
 Ce dépôt propose deux parcours qui partagent les unités, les commandes et le verdict de l’épisode. Le **banc CPU** entraîne une politique d’imitation légère et un véritable correcteur Soft Actor-Critic (SAC) sur un modèle bicyclette. Le **parcours visuel** fournit le collecteur de démonstrations CARLA, la conversion LeRobot, l’adaptation de **π0.5 par LoRA**, le serveur d’inférence, l’entraînement du résidu et l’évaluation appariée. Le second parcours requiert une installation CARLA dédiée et une machine Linux équipée pour openpi. Les résultats fournis ont été mesurés sur le banc CPU.
 
-[Corrections et limites vérifiées le 8 décembre 2026](CORRECTIONS_2026-12-08.md). Cette révision a été vérifiée sans lancer de simulation ni d'entraînement.
+**Commencer par le [guide complet de reproduction](docs/guide-reproduction-fr.md)** : environnements, téléchargement du serveur et des poids, génération/contrôle des données, préparation sans entraînement, apprentissage et affichage des résultats. L’[audit du 9 décembre 2026](docs/audit-2026-12-09.md) distingue les contrôles exécutés des validations GPU/CARLA encore nécessaires. Aucun entraînement n’a été lancé pendant cet audit.
+
+Pour afficher les résultats CPU fournis après installation :
+
+```bash
+python replay_reference.py --out runs/reference-replay
+python -m parking.report --run runs/reference-replay
+```
+
+Ouvrir `runs/reference-replay/report/index.html`. Les PNG, CSV et JSON sont aussi exportés. [Ancien audit du 8 décembre](CORRECTIONS_2026-12-08.md).
 
 ## 1. Reproduire le banc CPU
 
@@ -10,7 +19,7 @@ Depuis la racine du clone, installer Python 3.11 ou 3.12, créer et activer un e
 
 ```bash
 python -m pip install -r requirements.txt
-python -m unittest test_contracts test_visual_data test_parking.ParkingTests.test_geometry -v
+python -m unittest discover -s . -p "test_*.py" -v
 python -m parking.experiment demos --episodes 32 --seed 0
 python -m parking.experiment train-rl --steps 6000 --seed 42
 python -m parking.experiment evaluate --episodes 20 --seed 2000000 --compare-rl

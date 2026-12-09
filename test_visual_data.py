@@ -11,7 +11,7 @@ class VisualContract(unittest.TestCase):
             path = Path(d)/"episode_1.npz"
             image = np.zeros((2,224,224,3), dtype=np.uint8)
             fields = dict(state=np.zeros((2,7)), actions=np.array([[.2,-.4],[.2,-.4]]),
-                          front=image,rear=image)
+                          front=image,rear=image,frame=np.array([40,41]),timestamp=np.array([4.,4.1]))
             np.savez_compressed(path, **fields)
             def infer(obs):
                 self.assertEqual(obs["observation/state"].shape, (7,))

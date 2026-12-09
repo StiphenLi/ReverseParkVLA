@@ -6,3 +6,5 @@ assets/
 checkpoints/
 .pytest_cache/
 .env
+.tools/
+.venv-*/

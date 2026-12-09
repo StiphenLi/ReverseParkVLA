@@ -4,8 +4,9 @@ import csv
 import json
 from pathlib import Path
 import numpy as np
-from .core import Parking
-from .policies import RidgePolicy,RemotePi
+from .core import Parking, validate_action
+from .artifacts import provenance, sha256, write_json
+from .policies import RidgePolicy,RemotePi,load_residual
 
 def make_backend(args):
     if args.backend=="bike": return Parking()
@@ -16,10 +17,10 @@ def nominal(args):
     if args.policy=="expert": return lambda env:env.expert()
     if args.policy=="pi05":
         if args.backend!="carla": raise ValueError("pi05 requires camera images from CARLA")
-        return RemotePi(args.host,args.pi_port)
-    return RidgePolicy.load(args.out/"imitation.npz")
+        return RemotePi(args.pi_host or args.host,args.pi_port)
+    return RidgePolicy.load((args.model_dir or args.out)/"imitation.npz")
 
-def make_rl(core,policy):
+def make_rl(core,policy,seed_start=0,seed_count=100000):
     import gymnasium as gym
     from gymnasium import spaces
     class ResidualEnv(gym.Env):
@@ -30,12 +31,12 @@ def make_rl(core,policy):
             return np.concatenate((core.obs(),self.base)).astype(np.float32)
         def reset(self,*,seed=None,options=None):
             super().reset(seed=seed)
-            core.reset(int(self.np_random.integers(0,1000000)))
+            core.reset(int(self.np_random.integers(seed_start,seed_start+seed_count)))
             self.prev_dist=float(np.linalg.norm(core.state.q[:2]-core.path[0,:2]))
             self.prev_act=np.zeros(2)
             return self.observe(),{}
         def step(self,action):
-            cmd=np.clip(self.base+np.asarray(action)*[.22,.20],-1,1)
+            cmd=np.clip(self.base+validate_action(action)*[.22,.20],-1,1)
             _,s=core.step(cmd)
             reward=2*(self.prev_dist-s["distance_m"])-.025-.04*sum(abs(cmd-self.prev_act))
             reward+=20*s["success"]-24*s["collision"]-4*s["timeout"]
@@ -56,6 +57,7 @@ def demos(args,core):
         if any(raw.glob("episode_*.npz")):
             raise FileExistsError("choose a fresh --out for camera demonstrations")
     accepted=0
+    outcomes=[]
     for seed in range(args.seed,args.seed+args.episodes):
         core.reset(seed)
         states,commands,front,rear=[],[],[],[]
@@ -70,12 +72,19 @@ def demos(args,core):
                 frames.append(core.frame); timestamps.append(core.timestamp)
             _,result=core.step(cmd)
             if result["terminal"] or result["timeout"]: break
+        outcomes.append({"seed":seed, **result})
         if result["success"]:
             x.extend(states); y.extend(commands); accepted+=1
             if args.save_images:
                 np.savez_compressed(raw/f"episode_{seed}.npz",state=states,actions=commands,front=front,rear=rear,
                                     frame=frames,timestamp=timestamps)
+        print(f"Demonstration {seed}: success={result['success']}, collision={result['collision']}", flush=True)
+    write_json(args.out/"collection.json", {"metadata":provenance(args), "episodes":outcomes,
+               "accepted":accepted, "attempted":args.episodes})
     if not x: raise RuntimeError("no successful demonstrations; inspect scenario geometry")
+    if args.save_images:
+        print(f"Accepted {accepted}/{args.episodes} camera demonstrations ({len(x)} frames); no model trained")
+        return
     model=RidgePolicy.fit(np.asarray(x),np.asarray(y))
     if args.backend=="bike":
         # Query the geometric teacher on learner-visited states, including recovery states.
@@ -96,15 +105,14 @@ def demos(args,core):
 def evaluate(args,core,base):
     agent=None
     if args.compare_rl:
-        from stable_baselines3 import SAC
-        agent=SAC.load(args.out/"residual")
+        agent=load_residual((getattr(args,"model_dir",None) or args.out)/"residual")
     rows=[]
     trace_rows=[]
     for name in (["nominal","residual"] if agent else ["nominal"]):
         for seed in range(args.seed,args.seed+args.episodes):
             core.reset(seed)
             while True:
-                b=base(core)
+                b=validate_action(base(core))
                 action=b
                 if name=="residual":
                     state=np.concatenate((core.obs(),b)).astype(np.float32)
@@ -130,6 +138,14 @@ def evaluate(args,core,base):
         report[name]={k:float(np.mean([r[k] for r in group])) for k in
             ("success","collision","timeout","center_error_m","heading_deg","steps")}
     (args.out/"evaluation.json").write_text(json.dumps(report,indent=2),encoding="utf8")
+    metadata=provenance(args)
+    metadata["policy_server"]=getattr(base,"metadata",None)
+    metadata["models"]={}
+    model_dir=getattr(args,"model_dir",None) or args.out
+    for filename in ("imitation.npz","residual.zip"):
+        path=model_dir/filename
+        if path.is_file(): metadata["models"][filename]=sha256(path)
+    write_json(args.out/"evaluation_metadata.json",metadata)
     print(json.dumps(report,indent=2))
 
 def main():
@@ -138,32 +154,56 @@ def main():
     p.add_argument("--backend",choices=["bike","carla"],default="bike")
     p.add_argument("--policy",choices=["ridge","expert","pi05"],default="ridge")
     p.add_argument("--out",type=Path,default=Path("runs/parking"))
-    p.add_argument("--seed",type=int,default=0)
+    p.add_argument("--model-dir",type=Path,help="directory containing imitation.npz and/or residual.zip")
+    p.add_argument("--seed",type=int,help="default: 0 for collection/training, 2000000 for evaluation")
     p.add_argument("--episodes",type=int,default=40)
     p.add_argument("--steps",type=int,default=30000)
     p.add_argument("--compare-rl",action="store_true")
     p.add_argument("--save-images",action="store_true")
     p.add_argument("--host",default="127.0.0.1")
+    p.add_argument("--pi-host",help="policy server host, defaults to --host")
     p.add_argument("--carla-port",type=int,default=2000)
     p.add_argument("--pi-port",type=int,default=8000)
     args=p.parse_args()
+    if args.seed is None: args.seed=2000000 if args.stage=="evaluate" else 0
+    if args.seed<0: p.error("--seed must be nonnegative")
     if args.save_images and args.backend!="carla": p.error("record cameras with --backend carla")
+    if args.save_images and args.stage!="demos": p.error("--save-images is only used by demos")
+    if args.compare_rl and args.stage!="evaluate": p.error("--compare-rl is only used by evaluate")
+    if args.policy=="pi05" and args.backend!="carla": p.error("pi05 requires --backend carla")
     if args.episodes<1 or args.steps<1: p.error("positive steps and episodes required")
     args.out.mkdir(parents=True,exist_ok=True)
-    core=make_backend(args)
+    if args.stage=="train-rl" and (args.out/"residual.zip").exists():
+        p.error("residual.zip already exists; choose a fresh --out")
+    # Check files / policy connectivity before replacing a CARLA server's map.
+    base=None if args.stage=="demos" else nominal(args)
+    if args.compare_rl and not ((args.model_dir or args.out)/"residual.zip").is_file():
+        p.error("residual.zip missing from --model-dir (or --out)")
+    core=None
     try:
+        core=make_backend(args)
         if args.stage=="demos": return demos(args,core)
-        base=nominal(args)
         if args.stage=="evaluate": return evaluate(args,core,base)
         import torch
         from stable_baselines3 import SAC
+        from stable_baselines3.common.monitor import Monitor
+        from stable_baselines3.common.logger import configure as configure_logger
         torch.set_num_threads(1)
-        model=SAC("MlpPolicy",make_rl(core,base),device="cpu",seed=args.seed,learning_rate=3e-4,
+        metadata=provenance(args)
+        metadata["policy_server"]=getattr(base,"metadata",None)
+        metadata["scenario_seed_range"]=[0,99999]
+        source=(args.model_dir or args.out)/"imitation.npz"
+        if args.policy=="ridge": metadata["imitation_sha256"]=sha256(source)
+        write_json(args.out/"training_metadata.json",metadata)
+        env=Monitor(make_rl(core,base),str(args.out/"monitor.csv"))
+        model=SAC("MlpPolicy",env,device="cpu",seed=args.seed,learning_rate=3e-4,
                   buffer_size=100000,learning_starts=256,batch_size=128,gamma=.98,tau=.005,
-                  policy_kwargs={"net_arch":[64,64]},verbose=0)
+                  policy_kwargs={"net_arch":[64,64]},verbose=1)
+        model.set_logger(configure_logger(str(args.out),["stdout","csv"]))
         model.learn(total_timesteps=args.steps)
         model.save(args.out/"residual")
     finally:
         if hasattr(core,"close"): core.close()
+        if hasattr(base,"close"): base.close()
 
 if __name__=="__main__": main()

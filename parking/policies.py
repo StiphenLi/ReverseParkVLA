@@ -2,6 +2,27 @@
 import numpy as np
 from .core import PROMPT
 
+def load_residual(path):
+    """Load an evaluation policy across NumPy 1/2 without unpickling stale rollout arrays."""
+    import json
+    import zipfile
+    from pathlib import Path
+    from gymnasium import spaces
+    from stable_baselines3 import SAC
+    path=Path(path)
+    if path.suffix!=".zip": path=path.with_suffix(".zip")
+    with zipfile.ZipFile(path) as archive:
+        data=json.loads(archive.read("data"))
+    for key,shape in (("observation_space",[9]),("action_space",[2])):
+        if data.get(key,{}).get("_shape")!=shape:
+            raise ValueError(f"{path}: incompatible {key}; expected {shape}")
+    return SAC.load(path,device="cpu",custom_objects={
+        "observation_space":spaces.Box(-np.inf,np.inf,(9,),dtype=np.float32),
+        "action_space":spaces.Box(-1.,1.,(2,),dtype=np.float32),
+        "_last_obs":None,"_last_original_obs":None,"_last_episode_starts":None,
+        "lr_schedule":lambda _:3e-4,
+    })
+
 class RidgePolicy:
     def __init__(self, x, weight, offset, coefficients):
         self.x,self.weight,self.offset,self.coefficients=x,weight,offset,coefficients
@@ -33,6 +54,9 @@ class RemotePi:
     def __init__(self,host,port):
         from openpi_client.websocket_client_policy import WebsocketClientPolicy
         self.policy=WebsocketClientPolicy(host=host,port=port)
+        self.metadata=self.policy.get_server_metadata()
+    def close(self):
+        self.policy.close()
     def __call__(self,env):
         front,rear=env.images()
         obs={"observation/image":front,"observation/wrist_image":rear,

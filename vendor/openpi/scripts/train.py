@@ -44,6 +44,8 @@ def init_logging():
 
     logger = logging.getLogger()
     logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        logger.addHandler(logging.StreamHandler())
     logger.handlers[0].setFormatter(formatter)
 
 
@@ -265,6 +267,7 @@ def main(config: _config.TrainConfig):
             reduced_info = jax.device_get(jax.tree.map(jnp.mean, stacked_infos))
             info_str = ", ".join(f"{k}={v:.4f}" for k, v in reduced_info.items())
             pbar.write(f"Step {step}: {info_str}")
+            logging.info("Step %s: %s",step,info_str)
             wandb.log(reduced_info, step=step)
             infos = []
         batch = next(data_iter)

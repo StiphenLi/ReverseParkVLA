@@ -3,7 +3,8 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
-from parking.core import PROMPT
+from parking.core import PROMPT, MAX_STEER, MAX_SPEED
+from parking.artifacts import provenance
 from parking.visual_data import load_episode
 
 def evaluate(paths, infer):
@@ -12,7 +13,7 @@ def evaluate(paths, infer):
     frames = 0
     episodes = 0
     for path in paths:
-        states, controls, front, rear = load_episode(path)
+        states, controls, front, rear = load_episode(path, require_timing=True)
         episodes += 1
         for state, action, cam1, cam2 in zip(states, controls, front, rear):
             chunk = np.asarray(infer({"observation/state":state, "observation/image":cam1,
@@ -26,7 +27,10 @@ def evaluate(paths, infer):
     if not frames:
         raise ValueError("provide at least one held-out episode_*.npz")
     return dict(episodes=episodes, frames=frames, channels=["steering","signed_speed"],
-                normalized_mae=(absolute/frames).tolist(), normalized_rmse=np.sqrt(squared/frames).tolist())
+                normalized_mae=(absolute/frames).tolist(), normalized_rmse=np.sqrt(squared/frames).tolist(),
+                physical_units=["rad","m/s"],
+                physical_mae=(absolute/frames*[MAX_STEER,MAX_SPEED]).tolist(),
+                physical_rmse=(np.sqrt(squared/frames)*[MAX_STEER,MAX_SPEED]).tolist())
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -35,9 +39,13 @@ def main():
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--out", type=Path, default=Path("runs/pi05/offline.json"))
     args = p.parse_args()
+    paths=sorted(args.episodes.glob("episode_*.npz"))
+    if not paths: p.error("no held-out episode_*.npz found")
+    for path in paths: load_episode(path,require_timing=True)
     from openpi_client.websocket_client_policy import WebsocketClientPolicy
     client = WebsocketClientPolicy(host=args.host, port=args.port)
-    result = evaluate(sorted(args.episodes.glob("episode_*.npz")), client.infer)
+    result = evaluate(paths, client.infer)
+    result["metadata"]={**provenance(args),"policy_server":client.get_server_metadata()}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2)+"\n", encoding="utf8")
     print(json.dumps(result, indent=2))

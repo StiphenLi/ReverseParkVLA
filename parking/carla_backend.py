@@ -2,7 +2,7 @@
 import math
 from queue import Empty,Queue
 import numpy as np
-from .core import Parking, DT,L,MAX_SPEED,MAX_STEER,NEIGHBOURS, rectangle
+from .core import Parking, DT,MAX_SPEED,MAX_STEER,NEIGHBOURS, rectangle, validate_action
 
 ROAD="""<OpenDRIVE><header revMajor="1" revMinor="4" name="parking" version="1.0" date="" north="0" south="0" east="0" west="0"/>
 <road name="test" length="120" id="1" junction="-1"><link/><planView>
@@ -20,10 +20,13 @@ class CarlaParking(Parking):
         self.c=carla
         client=carla.Client(host,port)
         client.set_timeout(30.)
+        if not client.get_server_version().startswith("0.9.15"):
+            raise RuntimeError("this backend requires a dedicated CARLA 0.9.15 server")
         self.world=client.generate_opendrive_world(ROAD)
         self.old_settings=self.world.get_settings()
         settings=self.world.get_settings()
         settings.synchronous_mode=True
+        settings.no_rendering_mode=False
         settings.fixed_delta_seconds=DT
         settings.substepping=True
         settings.max_substeps=10
@@ -84,7 +87,7 @@ class CarlaParking(Parking):
         from .core import BAY
         for a,b in zip(BAY,np.roll(BAY,-1,axis=0)):
             def point(x): return self.c.Location(x=60+float(x[0]),y=-float(x[1]),z=.035)
-            self.world.debug.draw_line(point(a),point(b),thickness=.06,color=self.c.Color(255,255,255),life_time=24.)
+            self.world.debug.draw_line(point(a),point(b),thickness=.06,color=self.c.Color(255,255,255),life_time=30.)
         for _ in range(12): self.tick()
         self.read_pose()
         return self.obs()
@@ -95,7 +98,10 @@ class CarlaParking(Parking):
         timestamps=[]
         for queue in self.queues:
             while True:
-                image=queue.get(timeout=12)
+                try:
+                    image=queue.get(timeout=12)
+                except Empty as exc:
+                    raise RuntimeError(f"camera timed out at frame {frame}; keep RGB rendering enabled") from exc
                 if image.frame>=frame: break
             if image.frame!=frame: raise RuntimeError("camera frame mismatch")
             timestamps.append(image.timestamp)
@@ -118,7 +124,7 @@ class CarlaParking(Parking):
         self.state.speed=float(np.dot(vec,[v.x,-v.y]))
 
     def step(self,action):
-        cmd=np.clip(action,-1,1)
+        cmd=validate_action(action)
         desired=float(cmd[1]*MAX_SPEED)
         if abs(self.state.speed)<.08 and abs(desired)>.035:
             self.reverse=desired<0
