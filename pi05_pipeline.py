@@ -75,12 +75,12 @@ def configure(args):
                    assets_base_dir=str(args.work/"assets"),checkpoint_base_dir=str(args.work/"checkpoints"),
                    resume=args.resume)
     config=replace(config,seed=args.seed,num_workers=args.workers,
-                   keep_period=max(1,min(500,args.steps//2)),
+                   keep_period=args.keep_period,
                    policy_metadata={"task":TASK,"action_channels":["steering","signed_speed"],
                                     "action_horizon":10,"openpi_revision":REV})
     if args.weights:
-        from openpi.training.weight_loaders import CheckpointWeightLoader
-        config=replace(config,weight_loader=CheckpointWeightLoader(str(args.weights.resolve())))
+        from parking.pi05_model import FrozenBaseLoader
+        config=replace(config,weight_loader=FrozenBaseLoader(str(args.weights.resolve())))
     cfg._CONFIGS_DICT[NAME]=config
     return config
 
@@ -126,12 +126,16 @@ def main():
     ap.add_argument("--resume",action="store_true")
     ap.add_argument("--seed",type=int,default=42)
     ap.add_argument("--workers",type=int,default=2)
+    ap.add_argument("--keep-period", type=int, help="Also retain every Nth checkpoint")
     ap.add_argument("--weights",type=Path,help="local pi05_base/params directory")
+    ap.add_argument("--warmup-episode", type=Path)
     ap.add_argument("--port",type=int,default=8000)
     args=ap.parse_args()
     if args.steps < 2 or args.batch < 1:
         ap.error("at least 2 steps and positive batch size required")
     if args.seed<0 or args.workers<0: ap.error("seed and workers must be nonnegative")
+    if args.keep_period is not None and args.keep_period < 1:
+        ap.error("--keep-period must be positive")
     if not args.experiment or Path(args.experiment).name!=args.experiment or args.experiment in (".",".."):
         ap.error("--experiment must be a single directory name")
     logging.basicConfig(level=logging.INFO)
@@ -173,6 +177,17 @@ def main():
     from openpi.policies.policy_config import create_trained_policy
     from openpi.serving.websocket_policy_server import WebsocketPolicyServer
     policy=create_trained_policy(config,args.checkpoint)
+    if args.warmup_episode:
+        states, _, front, rear = load_episode(args.warmup_episode, require_timing=True)
+        logging.info("Compiling policy with a recorded training observation")
+        initial_rng = policy._rng
+        result = policy.infer({"observation/image": front[0], "observation/wrist_image": rear[0],
+                               "observation/state": states[0], "prompt": TASK})
+        policy._rng = initial_rng
+        actions = np.asarray(result["actions"])
+        if actions.shape != (10, 2) or not np.isfinite(actions).all():
+            raise ValueError("Invalid policy warm-up prediction")
+        logging.info("Policy warm-up completed with finite actions")
     metadata={**config.policy_metadata,"checkpoint":str(args.checkpoint),
               "norm_stats_sha256":sha256(args.checkpoint/"assets"/DATASET/"norm_stats.json")}
     WebsocketPolicyServer(policy=policy,host="127.0.0.1",port=args.port,metadata=metadata).serve_forever()

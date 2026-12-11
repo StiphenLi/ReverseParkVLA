@@ -19,6 +19,7 @@ class CarlaParking(Parking):
         import carla
         self.c=carla
         client=carla.Client(host,port)
+        self.client=client  # Keep sensor streams alive for the full session.
         client.set_timeout(30.)
         if not client.get_server_version().startswith("0.9.15"):
             raise RuntimeError("this backend requires a dedicated CARLA 0.9.15 server")
@@ -88,7 +89,9 @@ class CarlaParking(Parking):
         for a,b in zip(BAY,np.roll(BAY,-1,axis=0)):
             def point(x): return self.c.Location(x=60+float(x[0]),y=-float(x[1]),z=.035)
             self.world.debug.draw_line(point(a),point(b),thickness=.06,color=self.c.Color(255,255,255),life_time=30.)
-        for _ in range(12): self.tick()
+        for _ in range(11):
+            self.world.tick()
+        self.tick()
         self.read_pose()
         return self.obs()
 
@@ -132,11 +135,14 @@ class CarlaParking(Parking):
         err=abs(desired)-abs(self.state.speed)
         throttle=0 if switching else float(np.clip(.8*err,0,1))
         brake=1. if switching or abs(desired)<.035 else float(np.clip(-.65*err,0,1))
-        steer=float(np.clip(-cmd[0]*MAX_STEER/max(self.wheel_limit,1e-3),-1,1))
+        # Model 3 reverse rollouts measured 0.185/m at a requested 0.247/m.
+        # Compensate for the low-speed steering response before actuator clipping.
+        steering_gain=1.33
+        steer=float(np.clip(-cmd[0]*MAX_STEER*steering_gain/max(self.wheel_limit,1e-3),-1,1))
         self.ego.apply_control(self.c.VehicleControl(throttle=throttle,brake=brake,steer=steer,reverse=self.reverse))
         self.tick()
         self.read_pose()
-        self.state.steer=-steer*self.wheel_limit
+        self.state.steer=-steer*self.wheel_limit/steering_gain
         bb=self.ego.bounding_box
         tf=self.ego.get_transform()
         center=tf.transform(bb.location)

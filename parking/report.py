@@ -49,13 +49,13 @@ def build_report(folder, output=None):
     names = list(groups)
     x = np.arange(len(names))
     fig, axes = plt.subplots(1, 3, figsize=(13, 4), constrained_layout=True)
-    for offset, key, label, color in ((-.24,"success","Réussite","#207b66"),(0,"collision","Collision","#c64b47"),(.24,"timeout","Expiration","#c59226")):
+    for offset, key, label, color in ((-.24,"success","Success","#207b66"),(0,"collision","Collision","#c64b47"),(.24,"timeout","Timeout","#c59226")):
         values = [100*summary[n][key]/summary[n]["episodes"] for n in names]
         bars=axes[0].bar(x+offset,values,width=.24,label=label,color=color)
         axes[0].bar_label(bars,fmt="%.0f%%",fontsize=8,padding=2)
-    axes[0].set(xticks=x,xticklabels=names,ylim=(0,125),ylabel="% des épisodes",title="Issues (tous les épisodes)")
+    axes[0].set(xticks=x,xticklabels=names,ylim=(0,125),ylabel="% of episodes",title="Outcomes across all episodes")
     axes[0].legend(loc="upper center",fontsize=8,ncol=3)
-    for ax, key, title in ((axes[1],"center_error_m","Erreur finale du centre (m)"),(axes[2],"heading_deg","Erreur finale de cap (°)")):
+    for ax, key, title in ((axes[1],"center_error_m","Final center error (m)"),(axes[2],"heading_deg","Final heading error (°)")):
         ax.bar(x,[summary[n][key] for n in names],color="#356caa")
         ax.set(xticks=x,xticklabels=names,title=title)
         ax.grid(axis="y",alpha=.2)
@@ -75,10 +75,10 @@ def build_report(folder, output=None):
             seconds=np.array([int(r["step"]) for r in group])*DT
             for ax,key in ((axes[1],"applied_steer"),(axes[2],"applied_speed")):
                 ax.plot(seconds,[float(r[key]) for r in group],label=name)
-        axes[0].set(title="Premier épisode · essieu arrière",xlabel="x (m)",ylabel="y (m)")
+        axes[0].set(title="First episode · rear axle",xlabel="x (m)",ylabel="y (m)")
         axes[0].axis("equal")
-        for ax,title in ((axes[1],"Braquage appliqué"),(axes[2],"Vitesse cible appliquée")):
-            ax.set(title=title,xlabel="Temps simulé (s)",ylabel="Commande normalisée",ylim=(-1.05,1.05))
+        for ax,title in ((axes[1],"Applied steering"),(axes[2],"Applied target speed")):
+            ax.set(title=title,xlabel="Simulated time (s)",ylabel="Normalized command",ylim=(-1.05,1.05))
         for ax in axes: ax.legend(); ax.grid(alpha=.2)
         save(fig,"trajectory.png")
     paired = None
@@ -92,14 +92,14 @@ def build_report(folder, output=None):
     table="".join(f"<tr><td>{html.escape(n)}</td><td>{s['success']}/{s['episodes']}</td><td>{s['collision']}/{s['episodes']}</td><td>{s['timeout']}/{s['episodes']}</td><td>{s['center_error_m']:.3f}</td><td>{s['heading_deg']:.3f}</td></tr>" for n,s in summary.items())
     pictures="".join(f'<img alt="{p.stem}" src="data:image/png;base64,{base64.b64encode(p.read_bytes()).decode()}">' for p in images)
     metadata_path=folder/"evaluation_metadata.json"
-    metadata=json.loads(metadata_path.read_text(encoding="utf8")) if metadata_path.exists() else {"source":"Résultats historiques ; métadonnées non fournies."}
-    content=f'''<!doctype html><html lang="fr"><meta charset="utf-8"><title>Résultats de stationnement</title>
+    metadata=json.loads(metadata_path.read_text(encoding="utf8")) if metadata_path.exists() else {"source":"Historical results without metadata."}
+    content=f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>ReversePark VLA results</title>
 <style>body{{font:16px system-ui;max-width:1200px;margin:40px auto;padding:0 20px;color:#1c2938}}table{{border-collapse:collapse;width:100%}}th,td{{padding:12px;text-align:left;border-bottom:1px solid #ddd}}img{{width:100%;margin:24px 0}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f8;padding:16px}}h1{{color:#234d78}}</style>
-<h1>Résultats de stationnement</h1><p>Source : {html.escape(str(folder.resolve()))}. Les erreurs incluent les échecs et les expirations.</p>
-<table><tr><th>Politique</th><th>Réussites</th><th>Collisions</th><th>Expirations</th><th>Centre (m)</th><th>Cap (°)</th></tr>{table}</table>
-{pictures}<p>La trajectoire représente le premier épisode ; les rectangles gris illustrent la géométrie du banc CPU. Les dimensions réelles CARLA peuvent différer.</p>
-<h2>Comparaison appariée</h2><pre>{html.escape(json.dumps(paired,indent=2,ensure_ascii=False))}</pre>
-<details><summary>Provenance et configuration</summary><pre>{html.escape(json.dumps(metadata,indent=2,ensure_ascii=False))}</pre></details></html>'''
+<h1>ReversePark VLA results</h1><p>Source: {html.escape(str(folder.resolve()))}. Errors include failures and timeouts.</p>
+<table><tr><th>Policy</th><th>Successes</th><th>Collisions</th><th>Timeouts</th><th>Center (m)</th><th>Heading (°)</th></tr>{table}</table>
+{pictures}<p>The trajectory shows the first episode. Gray rectangles show CPU benchmark geometry. CARLA vehicle dimensions can differ.</p>
+<h2>Paired comparison</h2><pre>{html.escape(json.dumps(paired,indent=2,ensure_ascii=False))}</pre>
+<details><summary>Provenance and configuration</summary><pre>{html.escape(json.dumps(metadata,indent=2,ensure_ascii=False))}</pre></details></html>'''
     (output/"index.html").write_text(content,encoding="utf8")
     return output/"index.html"
 

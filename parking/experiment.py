@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 import numpy as np
 from .core import Parking, validate_action
@@ -20,7 +21,7 @@ def nominal(args):
         return RemotePi(args.pi_host or args.host,args.pi_port)
     return RidgePolicy.load((args.model_dir or args.out)/"imitation.npz")
 
-def make_rl(core,policy,seed_start=0,seed_count=100000):
+def make_rl(core,policy,seed_start=0,seed_count=100000,residual_penalty=0.0):
     import gymnasium as gym
     from gymnasium import spaces
     class ResidualEnv(gym.Env):
@@ -36,9 +37,11 @@ def make_rl(core,policy,seed_start=0,seed_count=100000):
             self.prev_act=np.zeros(2)
             return self.observe(),{}
         def step(self,action):
-            cmd=np.clip(self.base+validate_action(action)*[.22,.20],-1,1)
+            correction=validate_action(action)*[.22,.20]
+            cmd=np.clip(self.base+correction,-1,1)
             _,s=core.step(cmd)
             reward=2*(self.prev_dist-s["distance_m"])-.025-.04*sum(abs(cmd-self.prev_act))
+            reward-=residual_penalty*float(np.square(cmd-self.base).sum())
             reward+=20*s["success"]-24*s["collision"]-4*s["timeout"]
             self.prev_act=cmd
             self.prev_dist=s["distance_m"]
@@ -127,6 +130,7 @@ def evaluate(args,core,base):
                         nominal_steer=b[0],nominal_speed=b[1],applied_steer=action[0],
                         applied_speed=action[1],measured_mps=core.state.speed,contact=s["collision"]))
                 if s["terminal"] or s["timeout"]: break
+            print(f"Evaluation {name} {seed}: success={s['success']}, collision={s['collision']}", flush=True)
             rows.append({"policy":name,"seed":seed,**s})
     with (args.out/"evaluation.csv").open("w",newline="",encoding="utf8") as f:
         w=csv.DictWriter(f,fieldnames=rows[0].keys());w.writeheader();w.writerows(rows)
@@ -159,6 +163,10 @@ def main():
     p.add_argument("--episodes",type=int,default=40)
     p.add_argument("--steps",type=int,default=30000)
     p.add_argument("--compare-rl",action="store_true")
+    p.add_argument("--residual-penalty",type=float,default=0.0,
+                   help="Reward penalty coefficient for squared applied corrections")
+    p.add_argument("--save-rl-every",type=int,default=0,
+                   help="Save an intermediate SAC checkpoint at this step interval")
     p.add_argument("--save-images",action="store_true")
     p.add_argument("--host",default="127.0.0.1")
     p.add_argument("--pi-host",help="policy server host, defaults to --host")
@@ -172,6 +180,9 @@ def main():
     if args.compare_rl and args.stage!="evaluate": p.error("--compare-rl is only used by evaluate")
     if args.policy=="pi05" and args.backend!="carla": p.error("pi05 requires --backend carla")
     if args.episodes<1 or args.steps<1: p.error("positive steps and episodes required")
+    if not math.isfinite(args.residual_penalty) or args.residual_penalty<0:
+        p.error("--residual-penalty must be finite and nonnegative")
+    if args.save_rl_every<0: p.error("--save-rl-every must be nonnegative")
     args.out.mkdir(parents=True,exist_ok=True)
     if args.stage=="train-rl" and (args.out/"residual.zip").exists():
         p.error("residual.zip already exists; choose a fresh --out")
@@ -186,6 +197,7 @@ def main():
         if args.stage=="evaluate": return evaluate(args,core,base)
         import torch
         from stable_baselines3 import SAC
+        from stable_baselines3.common.callbacks import CheckpointCallback
         from stable_baselines3.common.monitor import Monitor
         from stable_baselines3.common.logger import configure as configure_logger
         torch.set_num_threads(1)
@@ -195,12 +207,14 @@ def main():
         source=(args.model_dir or args.out)/"imitation.npz"
         if args.policy=="ridge": metadata["imitation_sha256"]=sha256(source)
         write_json(args.out/"training_metadata.json",metadata)
-        env=Monitor(make_rl(core,base),str(args.out/"monitor.csv"))
+        env=Monitor(make_rl(core,base,residual_penalty=args.residual_penalty),str(args.out/"monitor.csv"))
         model=SAC("MlpPolicy",env,device="cpu",seed=args.seed,learning_rate=3e-4,
                   buffer_size=100000,learning_starts=256,batch_size=128,gamma=.98,tau=.005,
                   policy_kwargs={"net_arch":[64,64]},verbose=1)
         model.set_logger(configure_logger(str(args.out),["stdout","csv"]))
-        model.learn(total_timesteps=args.steps)
+        callback=(CheckpointCallback(args.save_rl_every, str(args.out/"checkpoints"), name_prefix="residual")
+                  if args.save_rl_every else None)
+        model.learn(total_timesteps=args.steps, callback=callback, log_interval=1)
         model.save(args.out/"residual")
     finally:
         if hasattr(core,"close"): core.close()

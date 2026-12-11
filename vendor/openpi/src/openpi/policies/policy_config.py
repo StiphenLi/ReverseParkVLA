@@ -3,7 +3,9 @@ import os
 import pathlib
 from typing import Any
 
+import jax
 import jax.numpy as jnp
+import numpy as np
 
 import openpi.models.model as _model
 import openpi.policies.policy as _policy
@@ -54,7 +56,27 @@ def create_trained_policy(
         model = train_config.model.load_pytorch(train_config, weight_path)
         model.paligemma_with_expert.to_bfloat16_for_selected_params("bfloat16")
     else:
-        model = train_config.model.load(_model.restore_params(checkpoint_dir / "params", dtype=jnp.bfloat16))
+        if os.environ.get("OPENPI_SERIAL_RESTORE") == "1":
+            # Bound pinned host memory on WSL by serializing device transfers.
+            params = _model.restore_params(checkpoint_dir / "params", dtype=jnp.bfloat16, restore_type=np.ndarray)
+            def transfer(leaf):
+                # The largest embedding exceeds the WSL pinned allocation limit.
+                # Reassemble contiguous slices on the GPU without changing dtype.
+                max_bytes = 32 * 1024**2
+                if leaf.nbytes <= max_bytes:
+                    return jax.device_put(leaf).block_until_ready()
+                flat = leaf.reshape(-1)
+                width = max_bytes // leaf.dtype.itemsize
+                pieces = [
+                    jax.device_put(flat[i:i + width]).block_until_ready()
+                    for i in range(0, flat.size, width)
+                ]
+                return jnp.concatenate(pieces).reshape(leaf.shape).block_until_ready()
+
+            params = jax.tree.map(transfer, params)
+            model = train_config.model.load(params)
+        else:
+            model = train_config.model.load(_model.restore_params(checkpoint_dir / "params", dtype=jnp.bfloat16))
     data_config = train_config.data.create(train_config.assets_dirs, train_config.model)
     if norm_stats is None:
         # We are loading the norm stats from the checkpoint instead of the config assets dir to make sure

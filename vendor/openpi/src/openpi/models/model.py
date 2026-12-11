@@ -310,7 +310,7 @@ def restore_params(
         mesh = jax.sharding.Mesh(jax.devices(), ("x",))
         sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
 
-    with ocp.PyTreeCheckpointer() as ckptr:
+    with ocp.Checkpointer(ocp.PyTreeCheckpointHandler(restore_concurrent_gb=3)) as ckptr:
         metadata = ckptr.metadata(params_path)
         item = {"params": metadata["params"]}
 

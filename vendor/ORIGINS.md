@@ -1,7 +1,10 @@
-# Source du moteur π0.5
+# OpenPI source and changes
 
-Le dossier `openpi` contient le modèle JAX, les composants d’entraînement, le serveur, le client WebSocket et le verrou de dépendances de Physical Intelligence à la révision `215abfb217dbac7d5f1273282331b9b1866c0479`. Les deux scripts utilisés sont `train.py` et `compute_norm_stats.py`. Les exemples pour d’autres robots et les environnements de démonstration ALOHA et LIBERO sont hors du parcours CARLA. Le code spécifique au stationnement se trouve dans `parking/pi05_model.py`, `parking/visual_data.py` et `pi05_pipeline.py`. [Source officielle](https://github.com/Physical-Intelligence/openpi/tree/215abfb217dbac7d5f1273282331b9b1866c0479)
+The bundled JAX model, training modules, policy server, WebSocket client and dependency lock are based on [Physical Intelligence OpenPI revision 215abfb](https://github.com/Physical-Intelligence/openpi/tree/215abfb217dbac7d5f1273282331b9b1866c0479). This project uses the training and normalization scripts. Parking-specific code lives in `parking/pi05_model.py`, `parking/visual_data.py` and `pi05_pipeline.py`.
 
-Les fichiers `openpi/LICENSE` et `openpi/LICENSE_GEMMA.txt` accompagnent la distribution. Le premier lancement du modèle requiert l’accès au checkpoint public et au tokenizer. Le banc cinématique peut être rejoué hors ligne après installation des dépendances.
+See `openpi/LICENSE` and `openpi/LICENSE_GEMMA.txt`. Visual runs require a pretrained checkpoint and tokenizer. The bicycle benchmark runs offline once installed.
 
-Modifications locales du 9 décembre 2026 : `scripts/train.py` initialise un gestionnaire de journalisation si nécessaire et conserve les métriques dans le journal ; `packages/openpi-client/src/openpi_client/websocket_client_policy.py` borne les délais de connexion/inférence et expose `close()`. Le reste du moteur et le verrou `uv.lock` conservent la révision indiquée. Ces fichiers modifiés ne doivent donc pas être présentés comme une copie intégralement identique à l’amont.
+Local modifications include logging in `scripts/train.py`, timeouts and connection cleanup in the WebSocket client, and a 3 GB concurrent I/O budget in `src/openpi/models/model.py` and `src/openpi/training/checkpoints.py` to limit peak host memory during checkpoint loading. Orbax can exceed this budget for a single large array.
+
+The WebSocket server serializes inference requests in a worker thread so the event loop can respond to keepalive messages during JAX compilation.
+The Windows policy launcher enables OPENPI_SERIAL_RESTORE. The policy loader transfers the checkpoint in blocks of up to 32 MiB and reconstructs the original tensors on the GPU.

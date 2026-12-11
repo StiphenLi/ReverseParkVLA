@@ -47,10 +47,10 @@ def preview(path, output):
     _, _, front, rear = load_episode(path, require_timing=True)
     indices = [0, len(front)//2, len(front)-1]
     fig, axes = plt.subplots(2, 3, figsize=(10, 6), constrained_layout=True)
-    for row, (name, images) in enumerate((("Avant", front), ("Arrière", rear))):
+    for row, (name, images) in enumerate((("Front", front), ("Rear", rear))):
         for col, index in enumerate(indices):
             axes[row, col].imshow(images[index])
-            axes[row, col].set_title(f"{name} · pas {index}")
+            axes[row, col].set_title(f"{name} | step {index}")
             axes[row, col].axis("off")
     fig.savefig(output, dpi=130)
     plt.close(fig)

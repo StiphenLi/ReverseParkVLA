@@ -26,6 +26,7 @@ class WebsocketPolicyServer:
         metadata: dict | None = None,
     ) -> None:
         self._policy = policy
+        self._inference_lock = asyncio.Lock()
         self._host = host
         self._port = port
         self._metadata = metadata or {}
@@ -58,7 +59,9 @@ class WebsocketPolicyServer:
                 obs = msgpack_numpy.unpackb(await websocket.recv())
 
                 infer_time = time.monotonic()
-                action = self._policy.infer(obs)
+                # Keep WebSocket pings responsive while JAX compiles the first request.
+                async with self._inference_lock:
+                    action = await asyncio.to_thread(self._policy.infer, obs)
                 infer_time = time.monotonic() - infer_time
 
                 action["server_timing"] = {

@@ -44,3 +44,48 @@ class ParkingPolicy(Pi0):
         velocity = self.action_out_proj(decoded[:, -self.action_horizon:])
         # The pretrained head has 32 channels. Only steering and signed speed are labelled.
         return jnp.mean(jnp.square(velocity[..., :2] - (noise-actions)[..., :2]), axis=-1)
+
+
+@dataclasses.dataclass(frozen=True)
+class FrozenBaseLoader:
+    """Restore the frozen base directly in the dtype used by LoRA training."""
+
+    params_path: str
+
+    def load(self, params):
+        import numpy as np
+        import itertools
+        import logging
+        from flax import traverse_util
+        import tensorstore as ts
+        from openpi.training import weight_loaders
+
+        # A parallel Orbax restore can exceed the RAM available under WSL.
+        # Read the published pi05_base OCDBT/Zarr arrays one chunk at a time.
+        store = ts.KvStore.open({
+            "driver": "ocdbt",
+            "base": {"driver": "file", "path": self.params_path + "/"},
+        }).result()
+        expected = traverse_util.flatten_dict(params)
+        loaded = {}
+        for key in sorted(store.list().result()):
+            if not key.endswith(b"/.zarray"):
+                continue
+            name = key.decode().removesuffix("/.zarray")
+            parts = tuple(name.split("."))
+            if parts[0] != "params" or parts[1:] not in expected:
+                raise ValueError(f"Unexpected pi05_base array: {name}")
+            path = parts[1:]
+            ref = expected[path]
+            array = ts.open({"driver": "zarr", "path": name, "kvstore": store.spec().to_json()}, open=True).result()
+            if array.shape != ref.shape:
+                raise ValueError(f"Shape mismatch for {name}: {array.shape} vs {ref.shape}")
+            value = np.empty(ref.shape, dtype=ref.dtype)
+            chunks = array.chunk_layout.read_chunk.shape
+            starts = [range(0, n, stride) for n, stride in zip(array.shape, chunks)]
+            for start in itertools.product(*starts):
+                region = tuple(slice(i, min(i + stride, n)) for i, stride, n in zip(start, chunks, array.shape))
+                value[region] = array[region].read().result()
+            loaded[path] = value
+            logging.info("Loaded %s as %s", name, value.dtype)
+        return weight_loaders._merge_params(traverse_util.unflatten_dict(loaded), params, missing_regex=".*lora.*")

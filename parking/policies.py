@@ -53,7 +53,7 @@ class RidgePolicy:
 class RemotePi:
     def __init__(self,host,port):
         from openpi_client.websocket_client_policy import WebsocketClientPolicy
-        self.policy=WebsocketClientPolicy(host=host,port=port)
+        self.policy=WebsocketClientPolicy(host=host,port=port,inference_timeout=600.)
         self.metadata=self.policy.get_server_metadata()
     def close(self):
         self.policy.close()
