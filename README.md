@@ -188,7 +188,7 @@ The nominal π0.5 policy succeeded once in 20 validation scenarios. The SAC resi
 
 | Policy | Successful | Collisions | Timeouts | Mean center error | Mean heading error |
 |---|---:|---:|---:|---:|---:|
-| π0.5 | 8/20 | 12/20 | 7/20 | 1.29 m | 3.52° |
+| π0.5 | 8/20 | 10/20 | 7/20 | 1.29 m | 3.52° |
 | π0.5 + SAC | 12/20 | 8/20 | 5/20 | 0.75 m | 3.87° |
 
 ### Successful parking example
