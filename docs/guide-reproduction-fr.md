@@ -1,5 +1,8 @@
 # Reproduction guide
 
+> Pour le parcours visuel actuel à quatre caméras, suivre le [README](../README.md). Les chemins et commandes du parcours visuel ci-dessous documentent la version historique à deux vues.
+
+
 ## 1. Prepare CARLA and the client
 
 Download the dedicated [CARLA 0.9.15 server](https://github.com/carla-simulator/carla/releases/tag/0.9.15), extract it and start it with RGB rendering enabled. The Linux command is `./CarlaUE4.sh -RenderOffScreen -carla-rpc-port=2000`. On Windows use `CarlaUE4.exe -RenderOffScreen -carla-rpc-port=2000`.

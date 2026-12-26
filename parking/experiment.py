@@ -8,11 +8,14 @@ import numpy as np
 from .core import Parking, validate_action
 from .artifacts import provenance, sha256, write_json
 from .policies import RidgePolicy,RemotePi,load_residual
+from .visual_data import CAMERAS
 
 def make_backend(args):
     if args.backend=="bike": return Parking()
     from .carla_backend import CarlaParking
-    return CarlaParking(args.host,args.carla_port)
+    backend = CarlaParking(args.host, args.carla_port)
+    backend.prevent_collisions = not args.no_collision_guard
+    return backend
 
 def nominal(args):
     if args.policy=="expert": return lambda env:env.expert()
@@ -42,6 +45,7 @@ def make_rl(core,policy,seed_start=0,seed_count=100000,residual_penalty=0.0):
             _,s=core.step(cmd)
             reward=2*(self.prev_dist-s["distance_m"])-.025-.04*sum(abs(cmd-self.prev_act))
             reward-=residual_penalty*float(np.square(cmd-self.base).sum())
+            reward-=.5*float(s.get("safety_brake", False))
             reward+=20*s["success"]-24*s["collision"]-4*s["timeout"]
             self.prev_act=cmd
             self.prev_dist=s["distance_m"]
@@ -63,24 +67,28 @@ def demos(args,core):
     outcomes=[]
     for seed in range(args.seed,args.seed+args.episodes):
         core.reset(seed)
-        states,commands,front,rear=[],[],[],[]
+        states,commands=[],[]
+        cameras = {name: [] for name in CAMERAS}
+        interventions = 0
         frames,timestamps=[],[]
         while True:
             states.append(core.obs())
             cmd=core.expert()
             commands.append(cmd)
             if args.save_images:
-                a,b=core.images()
-                front.append(a); rear.append(b)
+                for name, image in zip(CAMERAS, core.images(), strict=True):
+                    cameras[name].append(image)
                 frames.append(core.frame); timestamps.append(core.timestamp)
             _,result=core.step(cmd)
+            commands[-1] = getattr(core, "applied_command", cmd)
+            interventions += int(result.get("safety_brake", False))
             if result["terminal"] or result["timeout"]: break
-        outcomes.append({"seed":seed, **result})
+        outcomes.append({"seed":seed, **result, "safety_brakes": interventions})
         if result["success"]:
             x.extend(states); y.extend(commands); accepted+=1
             if args.save_images:
-                np.savez_compressed(raw/f"episode_{seed}.npz",state=states,actions=commands,front=front,rear=rear,
-                                    frame=frames,timestamp=timestamps)
+                np.savez_compressed(raw/f"episode_{seed}.npz",state=states,actions=commands,
+                                    frame=frames,timestamp=timestamps, **cameras)
         print(f"Demonstration {seed}: success={result['success']}, collision={result['collision']}", flush=True)
     write_json(args.out/"collection.json", {"metadata":provenance(args), "episodes":outcomes,
                "accepted":accepted, "attempted":args.episodes})
@@ -114,6 +122,7 @@ def evaluate(args,core,base):
     for name in (["nominal","residual"] if agent else ["nominal"]):
         for seed in range(args.seed,args.seed+args.episodes):
             core.reset(seed)
+            interventions = 0
             while True:
                 b=validate_action(base(core))
                 action=b
@@ -123,15 +132,19 @@ def evaluate(args,core,base):
                     action=np.clip(b+res*[.22,.20],-1,1)
                 prior=core.state.q.copy()
                 _,s=core.step(action)
+                interventions += int(s.get("safety_brake", False))
+                applied = getattr(core, "applied_command", action)
                 if seed==args.seed:
                     trace_rows.append(dict(policy=name,seed=seed,step=s["steps"],
                         x_before=prior[0],y_before=prior[1],yaw_before=prior[2],
                         x_after=core.state.q[0],y_after=core.state.q[1],yaw_after=core.state.q[2],
-                        nominal_steer=b[0],nominal_speed=b[1],applied_steer=action[0],
-                        applied_speed=action[1],measured_mps=core.state.speed,contact=s["collision"]))
+                        nominal_steer=b[0],nominal_speed=b[1],requested_steer=action[0], requested_speed=action[1],
+                        applied_steer=applied[0], applied_speed=applied[1],
+                        measured_mps=core.state.speed,contact=s["collision"],
+                        safety_brake=s.get("safety_brake", False), parking_stop=s.get("parking_stop", False)))
                 if s["terminal"] or s["timeout"]: break
             print(f"Evaluation {name} {seed}: success={s['success']}, collision={s['collision']}", flush=True)
-            rows.append({"policy":name,"seed":seed,**s})
+            rows.append({"policy":name,"seed":seed,**s,"safety_brakes":interventions})
     with (args.out/"evaluation.csv").open("w",newline="",encoding="utf8") as f:
         w=csv.DictWriter(f,fieldnames=rows[0].keys());w.writeheader();w.writerows(rows)
     with (args.out/"first_episode_trace.csv").open("w",newline="",encoding="utf8") as f:
@@ -140,7 +153,7 @@ def evaluate(args,core,base):
     for name in dict.fromkeys(r["policy"] for r in rows):
         group=[r for r in rows if r["policy"]==name]
         report[name]={k:float(np.mean([r[k] for r in group])) for k in
-            ("success","collision","timeout","center_error_m","heading_deg","steps")}
+            ("success","collision","timeout","center_error_m","heading_deg","steps","safety_brakes")}
     (args.out/"evaluation.json").write_text(json.dumps(report,indent=2),encoding="utf8")
     metadata=provenance(args)
     metadata["policy_server"]=getattr(base,"metadata",None)
@@ -163,6 +176,8 @@ def main():
     p.add_argument("--episodes",type=int,default=40)
     p.add_argument("--steps",type=int,default=30000)
     p.add_argument("--compare-rl",action="store_true")
+    p.add_argument("--no-collision-guard", action="store_true",
+                   help="Disable predictive braking in CARLA for an ablation")
     p.add_argument("--residual-penalty",type=float,default=0.0,
                    help="Reward penalty coefficient for squared applied corrections")
     p.add_argument("--save-rl-every",type=int,default=0,

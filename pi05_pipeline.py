@@ -10,12 +10,12 @@ import subprocess
 import sys
 import numpy as np
 from parking.core import PROMPT
-from parking.visual_data import load_episode
+from parking.visual_data import CAMERAS, CAMERA_LAYOUT, load_episode, policy_observation, policy_views
 from parking.artifacts import provenance, sha256, write_json
 
 REV="215abfb217dbac7d5f1273282331b9b1866c0479"
-DATASET="local/central_parking"
-NAME="pi05_central_parking"
+DATASET="local/central_parking_surround"
+NAME="pi05_central_parking_surround"
 TASK=PROMPT
 BUNDLED=Path(__file__).resolve().parent/"vendor"/"openpi"
 
@@ -31,11 +31,11 @@ def convert(folder):
     if not files: raise ValueError("no camera episodes; collect successful CARLA demonstrations first")
     # Validate the whole collection before creating a partially usable dataset.
     for path in files:
-        load_episode(path, require_timing=True)
+        load_episode(path, require_timing=True, surround=True)
     from lerobot.common.datasets.lerobot_dataset import LeRobotDataset,HF_LEROBOT_HOME
     if (Path(HF_LEROBOT_HOME)/DATASET).exists(): raise FileExistsError("choose a fresh HF_LEROBOT_HOME")
     features={k:{"dtype":"image","shape":(224,224,3),"names":["height","width","channel"]}
-              for k in ["image","wrist_image"]}
+              for k in ["image","wrist_image","lateral_image"]}
     features.update({"state":{"dtype":"float32","shape":(7,),
                                "names":["goal_longitudinal","goal_lateral","heading_sin","heading_cos","speed","steer","side"]},
                      "actions":{"dtype":"float32","shape":(2,),"names":["steering","signed_speed"]}})
@@ -43,15 +43,16 @@ def convert(folder):
                                   image_writer_threads=4,image_writer_processes=0)
     try:
         for path in files:
-            states, actions, front, rear = load_episode(path)
-            for x, u, a, b in zip(states, actions, front, rear):
+            states, actions, *cameras = load_episode(path, require_timing=True, surround=True)
+            for x, u, *views in zip(states, actions, *cameras, strict=True):
+                front, rear, sides = policy_views(views)
                 dataset.add_frame({"state":x.astype(np.float32),"actions":u.astype(np.float32),
-                                   "image":a,"wrist_image":b,"task":TASK})
+                                   "image":front,"wrist_image":rear,"lateral_image":sides,"task":TASK})
             dataset.save_episode()
     finally:
         dataset.stop_image_writer()
     write_json(Path(dataset.root)/"source_manifest.json", {
-        "dataset":DATASET, "prompt":TASK, "fps":10,
+        "dataset":DATASET, "prompt":TASK, "fps":10, "cameras":CAMERAS, "camera_layout":CAMERA_LAYOUT,
         "sources":[{"file":p.name,"sha256":sha256(p)} for p in files]})
     print(f"Converted {len(files)} episodes to {dataset.root}")
 
@@ -77,7 +78,7 @@ def configure(args):
     config=replace(config,seed=args.seed,num_workers=args.workers,
                    keep_period=args.keep_period,
                    policy_metadata={"task":TASK,"action_channels":["steering","signed_speed"],
-                                    "action_horizon":10,"openpi_revision":REV})
+                                    "action_horizon":10,"openpi_revision":REV,"camera_layout":CAMERA_LAYOUT})
     if args.weights:
         from parking.pi05_model import FrozenBaseLoader
         config=replace(config,weight_loader=FrozenBaseLoader(str(args.weights.resolve())))
@@ -99,6 +100,8 @@ def check_runtime(config, *, dataset=False):
         obs,actions=next(iter(loader))
         if actions.shape != (config.batch_size,10,32) or not np.isfinite(np.asarray(actions)).all():
             raise ValueError(f"invalid transformed action batch: {actions.shape}")
+        if not np.asarray(obs.image_masks["right_wrist_0_rgb"]).all():
+            raise ValueError("lateral camera slot is masked")
         result.update(action_shape=list(actions.shape),state_shape=list(obs.state.shape),
                       images={k:list(v.shape) for k,v in obs.images.items()})
         import flax.nnx as nnx
@@ -173,16 +176,15 @@ def main():
     if not args.checkpoint: ap.error("--checkpoint required for serve")
     args.checkpoint=args.checkpoint.resolve()
     if not (args.checkpoint/"params").is_dir() or not (args.checkpoint/"assets"/DATASET/"norm_stats.json").is_file():
-        ap.error("select a completed checkpoint STEP containing params/ and assets/local/central_parking/norm_stats.json")
+        ap.error("select a completed checkpoint STEP containing params/ and assets/local/central_parking_surround/norm_stats.json")
     from openpi.policies.policy_config import create_trained_policy
     from openpi.serving.websocket_policy_server import WebsocketPolicyServer
     policy=create_trained_policy(config,args.checkpoint)
     if args.warmup_episode:
-        states, _, front, rear = load_episode(args.warmup_episode, require_timing=True)
+        states, _, *views = load_episode(args.warmup_episode, require_timing=True, surround=True)
         logging.info("Compiling policy with a recorded training observation")
         initial_rng = policy._rng
-        result = policy.infer({"observation/image": front[0], "observation/wrist_image": rear[0],
-                               "observation/state": states[0], "prompt": TASK})
+        result = policy.infer(policy_observation(states[0], [view[0] for view in views], TASK))
         policy._rng = initial_rng
         actions = np.asarray(result["actions"])
         if actions.shape != (10, 2) or not np.isfinite(actions).all():

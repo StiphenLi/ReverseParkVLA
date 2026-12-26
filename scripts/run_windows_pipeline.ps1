@@ -1,5 +1,6 @@
 param([string]$RunRoot='D:/ReversePark-VLA',[int]$Steps=4000,[int]$ResidualSteps=30000,[switch]$ReuseCollections,[string]$LinuxStorage,
-      [ValidateSet('Prepare','Check','Train','CheckResidual','Residual')][string]$Stage='Prepare')
+      [ValidateRange(0,2147483647)][int]$KeepPeriod=0,[ValidateRange(0,2147483647)][int]$CheckpointStep,
+      [ValidateSet('Prepare','Check','Train','CheckResidual','ValidateVisual','Residual')][string]$Stage='Prepare')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Set-Location (Join-Path $PSScriptRoot '..')
@@ -59,19 +60,21 @@ try {
         return
     }
     if ($Stage -eq 'Train') {
-        if (!(Test-Path "$storage/pi05/check.json") -or !(Test-Path "$storage/lerobot/local/central_parking/source_manifest.json")) {
+        if (!(Test-Path "$storage/pi05/check.json") -or !(Test-Path "$storage/lerobot/local/central_parking_surround/source_manifest.json")) {
             throw 'Prepare the dataset and validate a batch before training.'
         }
         if (!(Get-Content "$storage/pi05/check.json" -Raw | ConvertFrom-Json).gpu_available) {
             throw 'The last setup check did not detect CUDA.'
         }
-        if (!(Test-Path "$storage/pi05/assets/pi05_central_parking/local/central_parking/norm_stats.json")) {
+        if (!(Test-Path "$storage/pi05/assets/pi05_central_parking_surround/local/central_parking_surround/norm_stats.json")) {
             throw 'Missing normalization statistics.'
         }
         "Starting pi0.5 LoRA training for $Steps steps. Log: $work/logs/parking_lora/train.log"
         $resumeArgs=@()
-        if (Test-Path "$storage/pi05/checkpoints/pi05_central_parking/parking_lora") { $resumeArgs=@('--resume') }
-        & wsl.exe @visual train @resumeArgs --work $work --batch 1 --steps $Steps --workers 0 --weights $weights
+        if (Test-Path "$storage/pi05/checkpoints/pi05_central_parking_surround/parking_lora") { $resumeArgs=@('--resume') }
+        $keepArgs=@()
+        if ($KeepPeriod -gt 0) { $keepArgs=@('--keep-period',$KeepPeriod) }
+        & wsl.exe @visual train @resumeArgs @keepArgs --work $work --batch 1 --steps $Steps --workers 0 --weights $weights
         if ($LASTEXITCODE -ne 0) { throw "Training failed ($LASTEXITCODE)" }
         return
     }
@@ -102,7 +105,14 @@ try {
         Stop-Owned $server
         $server=$null
         Wait-Ready 'the pretrained pi0.5 checkpoint' { Test-Path "$RunRoot/openpi-cache/openpi-assets/checkpoints/pi05_base/params" }
-        if (!(Test-Path "$storage/lerobot/local/central_parking/source_manifest.json")) { & wsl.exe @visual convert --episodes $episodes }
+        if (!(Test-Path "$storage/lerobot/local/central_parking_surround/source_manifest.json")) {
+            if ($LinuxStorage) {
+                & wsl.exe -d Ubuntu-22.04 -- mkdir -p $episodes
+                $sourceEpisodes = (wsl.exe -d Ubuntu-22.04 -- wslpath -a "$RunRoot/carla-train/episodes").Trim()
+                & wsl.exe -d Ubuntu-22.04 -- cp -a "$sourceEpisodes/." "$episodes/"
+            }
+            & wsl.exe @visual convert --episodes $episodes
+        }
         # Normalization only needs CPU arrays. Reserve CUDA for the batch check.
         $statsCommand = foreach ($arg in $visual) {
             $arg
@@ -114,19 +124,34 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'GPU batch check failed' }
         return
     }
-    $ckpt=Get-ChildItem "$storage/pi05/checkpoints/pi05_central_parking/parking_lora" -Directory | Where-Object { $_.Name -match '^\d+$' -and (Test-Path (Join-Path $_.FullName 'params')) } | Sort-Object { [long]$_.Name } -Descending | Select-Object -First 1
+    $checkpointRoot="$storage/pi05/checkpoints/pi05_central_parking_surround/parking_lora"
+    $selectStep = $PSBoundParameters.ContainsKey('CheckpointStep')
+    $ckpt=Get-ChildItem $checkpointRoot -Directory | Where-Object {
+        $_.Name -match '^\d+$' -and
+        (Test-Path (Join-Path $_.FullName 'params')) -and
+        (Test-Path (Join-Path $_.FullName 'assets/local/central_parking_surround/norm_stats.json')) -and
+        (!$selectStep -or [long]$_.Name -eq $CheckpointStep)
+    } | Sort-Object { [long]$_.Name } -Descending | Select-Object -First 1
     if (!$ckpt) { throw 'LoRA did not produce a completed checkpoint' }
     if (Test-Port 8019) { throw 'Policy server requires an unused port 8019' }
-    $linuxCheckpoint="$work/checkpoints/pi05_central_parking/parking_lora/$($ckpt.Name)"
+    $linuxCheckpoint="$work/checkpoints/pi05_central_parking_surround/parking_lora/$($ckpt.Name)"
     # Avoid CUDA graph allocations during the first JAX inference on WSL2.
     $visual = foreach ($arg in $visual) {
         $arg
         if ($arg -eq 'env') { 'XLA_FLAGS=--xla_gpu_enable_command_buffer='; 'OPENPI_SERIAL_RESTORE=1'; 'XLA_PYTHON_CLIENT_ALLOCATOR=platform' }
     }
-    $policy=Start-Process -FilePath wsl.exe -ArgumentList ($visual+@('serve','--work',$work,'--batch','1','--port','8019','--checkpoint',$linuxCheckpoint,'--warmup-episode',"$episodes/episode_0.npz")) -RedirectStandardOutput "$RunRoot/pi05-server.out.log" -RedirectStandardError "$RunRoot/pi05-server.err.log" -WindowStyle Hidden -PassThru
+    $warmup = if ($LinuxStorage) { Get-ChildItem "$storage/episodes" -Filter 'episode_*.npz' | Select-Object -First 1 }
+              else { Get-ChildItem "$RunRoot/carla-train/episodes" -Filter 'episode_*.npz' | Select-Object -First 1 }
+    if (!$warmup) { throw 'No camera episode available for policy warm-up' }
+    $policy=Start-Process -FilePath wsl.exe -ArgumentList ($visual+@('serve','--work',$work,'--batch','1','--port','8019','--checkpoint',$linuxCheckpoint,'--warmup-episode',"$episodes/$($warmup.Name)")) -RedirectStandardOutput "$RunRoot/pi05-server.out.log" -RedirectStandardError "$RunRoot/pi05-server.err.log" -WindowStyle Hidden -PassThru
     Wait-Ready 'the trained policy WebSocket' { if($policy.HasExited){throw 'Policy server exited; inspect pi05-server.err.log'}; Test-PolicyHealth } 15
     $server=Start-Carla
     Wait-Ready 'CARLA RPC after restart' { if($server.HasExited){throw 'CARLA exited after restart'}; Test-Port 2000 } 5
+    if ($Stage -eq 'ValidateVisual') {
+        & $py -u -m parking.experiment evaluate --backend carla --policy pi05 --pi-port 8019 --seed 100000 --episodes 20 --out "$RunRoot/carla-visual-validation"
+        & $py -u -m parking.report --run "$RunRoot/carla-visual-validation"
+        return
+    }
     if ($Stage -eq 'CheckResidual') {
         $probeDir = Join-Path $RunRoot ("check-sac-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         "Testing SAC in $probeDir"

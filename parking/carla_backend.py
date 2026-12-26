@@ -1,8 +1,9 @@
-"""Dedicated CARLA session with a generated flat proving ground and two cameras."""
+"""Dedicated CARLA session with a generated flat proving ground and four cameras."""
 import math
 from queue import Empty,Queue
 import numpy as np
-from .core import Parking, DT,MAX_SPEED,MAX_STEER,NEIGHBOURS, rectangle, validate_action
+from .core import BAY, GOAL, Parking, DT, MAX_SPEED, MAX_STEER, NEIGHBOURS, rectangle, validate_action, overlap, wrap
+from .safety import predicted_contact
 
 ROAD="""<OpenDRIVE><header revMajor="1" revMinor="4" name="parking" version="1.0" date="" north="0" south="0" east="0" west="0"/>
 <road name="test" length="120" id="1" junction="-1"><link/><planView>
@@ -19,6 +20,7 @@ class CarlaParking(Parking):
         import carla
         self.c=carla
         client=carla.Client(host,port)
+        self.prevent_collisions = True
         self.client=client  # Keep sensor streams alive for the full session.
         client.set_timeout(30.)
         if not client.get_server_version().startswith("0.9.15"):
@@ -73,8 +75,9 @@ class CarlaParking(Parking):
         camera_bp=lib.find("sensor.camera.rgb")
         for k,v in (("image_size_x","224"),("image_size_y","224"),("fov","100")):
             camera_bp.set_attribute(k,v)
-        for x,yaw in ((1.45,0.),(-1.65,180.)):
-            mount=self.c.Transform(self.c.Location(x=x,z=1.48),self.c.Rotation(pitch=-13,yaw=yaw))
+        # Order matches visual_data.CAMERAS. CARLA +y points right.
+        for x,y,yaw in ((1.45,0.,0.),(-1.65,0.,180.),(0.,-1.,-90.),(0.,1.,90.)):
+            mount=self.c.Transform(self.c.Location(x=x,y=y,z=1.48),self.c.Rotation(pitch=-13,yaw=yaw))
             sensor=self.spawn(camera_bp,mount,self.ego)
             queue=Queue()
             sensor.listen(queue.put)
@@ -85,7 +88,6 @@ class CarlaParking(Parking):
         self.reverse=False
         self.ego.apply_control(self.c.VehicleControl(brake=1.))
         # Mark the target bay on the ground in the RGB viewport.
-        from .core import BAY
         for a,b in zip(BAY,np.roll(BAY,-1,axis=0)):
             def point(x): return self.c.Location(x=60+float(x[0]),y=-float(x[1]),z=.035)
             self.world.debug.draw_line(point(a),point(b),thickness=.06,color=self.c.Color(255,255,255),life_time=30.)
@@ -126,14 +128,37 @@ class CarlaParking(Parking):
         self.state.q=np.array([*pos,yaw])
         self.state.speed=float(np.dot(vec,[v.x,-v.y]))
 
+    @staticmethod
+    def actor_rectangle(actor):
+        transform = actor.get_transform()
+        box = actor.bounding_box
+        center = transform.transform(box.location)
+        heading = -math.radians(transform.rotation.yaw + box.rotation.yaw)
+        return rectangle([center.x - 60, -center.y], heading, 2 * box.extent.x, 2 * box.extent.y)
+
     def step(self,action):
-        cmd=validate_action(action)
+        cmd = validate_action(action)
+        body = self.actor_rectangle(self.ego)
+        obstacles = [self.actor_rectangle(car) for car in self.parked]
+        q = self.state.q
+        parking_stop = (
+            np.all(body >= BAY.min(0)) and np.all(body <= BAY.max(0))
+            and np.linalg.norm(q[:2] - GOAL[:2]) <= .35
+            and abs(wrap(q[2] - GOAL[2])) <= math.radians(5)
+        )
+        blocked = self.prevent_collisions and predicted_contact(
+            q, body, obstacles, self.state.speed, self.state.steer,
+            float(cmd[1] * MAX_SPEED), float(cmd[0] * MAX_STEER),
+        )
+        if blocked or parking_stop:
+            cmd = np.array([np.clip(self.state.steer / MAX_STEER, -1, 1), 0], dtype=np.float32)
+        self.applied_command = cmd
         desired=float(cmd[1]*MAX_SPEED)
         if abs(self.state.speed)<.08 and abs(desired)>.035:
             self.reverse=desired<0
         switching=(desired<-.035 and not self.reverse) or (desired>.035 and self.reverse)
         err=abs(desired)-abs(self.state.speed)
-        throttle=0 if switching else float(np.clip(.8*err,0,1))
+        throttle=0. if switching or abs(desired)<.035 else float(np.clip(.8*err,0,1))
         brake=1. if switching or abs(desired)<.035 else float(np.clip(-.65*err,0,1))
         # Model 3 reverse rollouts measured 0.185/m at a requested 0.247/m.
         # Compensate for the low-speed steering response before actuator clipping.
@@ -143,23 +168,17 @@ class CarlaParking(Parking):
         self.tick()
         self.read_pose()
         self.state.steer=-steer*self.wheel_limit/steering_gain
-        bb=self.ego.bounding_box
-        tf=self.ego.get_transform()
-        center=tf.transform(bb.location)
-        body=rectangle([center.x-60,-center.y],self.state.q[2],2*bb.extent.x,2*bb.extent.y)
+        body = self.actor_rectangle(self.ego)
         hit=False
         while True:
             try: ev=self.contacts.get_nowait()
             except Empty: break
             if ev.other_actor.type_id.startswith(("vehicle.","walker.","static.")) and "road" not in ev.other_actor.type_id:
                 hit=True
-        from .core import overlap
-        for car in self.parked:
-            t=car.get_transform()
-            box=car.bounding_box
-            c=t.transform(box.location)
-            hit |= overlap(body,rectangle([c.x-60,-c.y],-math.radians(t.rotation.yaw),2*box.extent.x,2*box.extent.y))
-        return self.score(hit,body)
+        hit |= any(overlap(body, obstacle) for obstacle in obstacles)
+        obs, outcome = self.score(hit, body)
+        outcome.update(safety_brake=bool(blocked), parking_stop=bool(parking_stop))
+        return obs, outcome
 
     def close(self):
         self.clear()

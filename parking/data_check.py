@@ -3,10 +3,10 @@ import argparse
 from pathlib import Path
 import numpy as np
 from .artifacts import sha256, write_json
-from .visual_data import load_episode
+from .visual_data import CAMERAS, load_episode
 
 
-def audit_collections(folders):
+def audit_collections(folders, *, surround=False):
     seen_seeds, seen_hashes = {}, {}
     report = {}
     for split, folder in folders.items():
@@ -22,7 +22,7 @@ def audit_collections(folders):
                 raise ValueError(f"{path}: filename must contain the collection seed") from exc
             if seed < 0:
                 raise ValueError(f"{path}: seed must be nonnegative")
-            state, actions, _, _ = load_episode(path, require_timing=True)
+            state, actions, *_ = load_episode(path, require_timing=True, surround=surround)
             digest = sha256(path)
             if seed in seen_seeds:
                 raise ValueError(f"seed {seed} reused in {seen_seeds[seed]} and {split}")
@@ -40,14 +40,15 @@ def audit_collections(folders):
     return report
 
 
-def preview(path, output):
+def preview(path, output, *, surround=False):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    _, _, front, rear = load_episode(path, require_timing=True)
-    indices = [0, len(front)//2, len(front)-1]
-    fig, axes = plt.subplots(2, 3, figsize=(10, 6), constrained_layout=True)
-    for row, (name, images) in enumerate((("Front", front), ("Rear", rear))):
+    _, _, *views = load_episode(path, require_timing=True, surround=surround)
+    count = len(views[0])
+    indices = [0, count // 2, count - 1]
+    fig, axes = plt.subplots(len(views), 3, figsize=(10, 3 * len(views)), constrained_layout=True)
+    for row, (name, images) in enumerate(zip(CAMERAS[:len(views)], views, strict=True)):
         for col, index in enumerate(indices):
             axes[row, col].imshow(images[index])
             axes[row, col].set_title(f"{name} | step {index}")
@@ -64,10 +65,10 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("runs/data-check"))
     args = parser.parse_args()
     folders = {name:getattr(args,name) for name in ("train","validation","test") if getattr(args,name)}
-    report = audit_collections(folders)
+    report = audit_collections(folders, surround=True)
     args.out.mkdir(parents=True, exist_ok=True)
     for name, folder in folders.items():
-        preview(sorted(folder.glob("episode_*.npz"))[0], args.out/f"{name}-cameras.png")
+        preview(sorted(folder.glob("episode_*.npz"))[0], args.out/f"{name}-cameras.png", surround=True)
     write_json(args.out/"manifest.json", report)
     for name, data in report.items():
         print(f"{name}: {data['total_episodes']} episodes, {data['total_frames']} frames, sides {data['approach_sides']}")

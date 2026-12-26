@@ -1,6 +1,7 @@
 """CPU imitation baseline and optional remote openpi policy."""
 import numpy as np
 from .core import PROMPT
+from .visual_data import CAMERA_LAYOUT, policy_observation
 
 def load_residual(path):
     """Load an evaluation policy across NumPy 1/2 without unpickling stale rollout arrays."""
@@ -58,9 +59,14 @@ class RemotePi:
     def close(self):
         self.policy.close()
     def __call__(self,env):
-        front,rear=env.images()
-        obs={"observation/image":front,"observation/wrist_image":rear,
-             "observation/state":env.obs(),"prompt":PROMPT}
+        images = env.images()
+        if getattr(self, "metadata", {}).get("camera_layout") == CAMERA_LAYOUT:
+            obs = policy_observation(env.obs(), images, PROMPT)
+        else:
+            # Historical servers use just the original slots.
+            front, rear = images[:2]
+            obs = {"observation/image": front, "observation/wrist_image": rear,
+                   "observation/state": env.obs(), "prompt": PROMPT}
         a=np.asarray(self.policy.infer(obs)["actions"])
         if a.ndim!=2 or not len(a) or a.shape[1]!=2 or not np.isfinite(a).all():
             raise ValueError("invalid action chunk from openpi")

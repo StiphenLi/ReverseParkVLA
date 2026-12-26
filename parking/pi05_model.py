@@ -12,14 +12,33 @@ from openpi.models.pi0_config import Pi0Config
 from openpi.training.config import LeRobotLiberoDataConfig
 from openpi import transforms
 from parking.visual_data import ParkingOutputs
+from openpi.policies.libero_policy import LiberoInputs, _parse_image
+
+
+@dataclasses.dataclass(frozen=True)
+class SurroundInputs(LiberoInputs):
+    def __call__(self, data):
+        inputs = super().__call__(data)
+        inputs["image"]["right_wrist_0_rgb"] = _parse_image(data["observation/lateral_image"])
+        inputs["image_mask"]["right_wrist_0_rgb"] = True
+        return inputs
 
 
 @dataclasses.dataclass(frozen=True)
 class ParkingDataConfig(LeRobotLiberoDataConfig):
     def create(self, assets_dirs, model_config):
         config = super().create(assets_dirs, model_config)
-        return dataclasses.replace(config, data_transforms=transforms.Group(
-            inputs=config.data_transforms.inputs, outputs=[ParkingOutputs()]))
+        repack, = config.repack_transforms.inputs
+        repack = dataclasses.replace(repack, structure={
+            **repack.structure, "observation/lateral_image": "lateral_image",
+        })
+        return dataclasses.replace(
+            config,
+            repack_transforms=transforms.Group(inputs=[repack]),
+            data_transforms=transforms.Group(
+                inputs=[SurroundInputs(model_config.model_type)], outputs=[ParkingOutputs()]
+            ),
+        )
 
 @dataclasses.dataclass(frozen=True)
 class ParkingConfig(Pi0Config):

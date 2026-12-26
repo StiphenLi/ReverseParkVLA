@@ -39,10 +39,10 @@ Restart Windows if prompted. Open Ubuntu once to create your Linux username and 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location $HOME
-git clone https://github.com/StiphenLi/pi05-autonomous-parking.git ReversePark-VLA
+git clone https://github.com/StiphenLi/ReverseParkVLA.git ReversePark-VLA
 Set-Location ReversePark-VLA
-$run = 'D:/ReversePark-VLA'
-$work = '/opt/stationnement/reversepark'
+$run = 'D:/ReversePark-VLA-surround'
+$work = '/opt/stationnement/reversepark-surround'
 $repoLinux = (wsl -d Ubuntu-22.04 -- wslpath -a ((Get-Location).Path.Replace('\','/'))).Trim()
 New-Item -ItemType Directory -Force $run | Out-Null
 Get-PSDrive -PSProvider FileSystem
@@ -96,7 +96,7 @@ Get-Content "$run/data-check/manifest.json"
 Invoke-Item "$run/data-check/train-cameras.png"
 ```
 
-Inspect the front and rear views. Close the dedicated CARLA instance before fine-tuning to release GPU memory. If it is still running, this command stops the process tree started above:
+Inspect all four views. Close the dedicated CARLA instance before fine-tuning to release GPU memory. If it is still running, this command stops the process tree started above:
 
 ```powershell
 if (!$server.HasExited) { taskkill.exe /PID $server.Id /T /F }
@@ -122,12 +122,11 @@ python3 -m venv ~/.venvs/reversepark-tools
 ~/.venvs/reversepark-tools/bin/pip install uv
 export PATH="$HOME/.venvs/reversepark-tools/bin:$PATH"
 export UV_PROJECT_ENVIRONMENT=/opt/stationnement/pi05-venv
-export OPENPI_DATA_HOME=/mnt/d/ReversePark-VLA/openpi-cache
+export OPENPI_DATA_HOME=/mnt/d/ReversePark-VLA-surround/openpi-cache
 python3 scripts/visual_runtime.py setup
 python3 scripts/visual_runtime.py download
-mkdir -p /opt/stationnement/reversepark/{episodes,params}
-cp -a /mnt/d/ReversePark-VLA/carla-train/episodes/. /opt/stationnement/reversepark/episodes/
-cp -a "$OPENPI_DATA_HOME/openpi-assets/checkpoints/pi05_base/params/." /opt/stationnement/reversepark/params/
+mkdir -p /opt/stationnement/reversepark-surround/{episodes,params}
+cp -a "$OPENPI_DATA_HOME/openpi-assets/checkpoints/pi05_base/params/." /opt/stationnement/reversepark-surround/params/
 exit
 ```
 
@@ -140,7 +139,7 @@ Back in **PowerShell 7**, reuse the completed camera collections. This stage aud
 wsl -d Ubuntu-22.04 -- cat "$work/pi05/check.json"
 ```
 
-Confirm that `gpu_available` is true. The converted data lives under `$work/lerobot/local/central_parking` in Ubuntu. The validation and test camera collections remain separate.
+Confirm that `gpu_available` is true. The converted data lives under `$work/lerobot/local/central_parking_surround` in Ubuntu. The validation and test camera collections remain separate.
 
 ### 6. Train the visual policy for 4,000 updates
 
@@ -151,12 +150,20 @@ Confirm that `gpu_available` is true. The converted data lives under `$work/lero
 The launcher resumes an existing checkpoint directory. After an interruption with a completed checkpoint, repeat the same command with the same inputs and total step budget. To follow the log from a second PowerShell window:
 
 ```powershell
-wsl -d Ubuntu-22.04 -- tail -f /opt/stationnement/reversepark/pi05/logs/parking_lora/train.log
+wsl -d Ubuntu-22.04 -- tail -f /opt/stationnement/reversepark-surround/pi05/logs/parking_lora/train.log
 ```
 
-Wait for training to finish. Completed step directories are under `pi05/checkpoints/pi05_central_parking/parking_lora` inside the Linux work directory.
+Wait for training to finish. Completed step directories are under `pi05/checkpoints/pi05_central_parking_surround/parking_lora` inside the Linux work directory.
 
 ### 7. Train the residual and run closed-loop validation and test
+
+Evaluate the visual policy on the validation seeds before adding SAC:
+
+```powershell
+.\scripts\run_windows_pipeline.ps1 -Stage ValidateVisual -RunRoot $run -LinuxStorage $work
+```
+
+By default the launcher selects the latest complete visual checkpoint. Set `-KeepPeriod 500` during LoRA training to retain periodic checkpoints (extra disk space required). Compare them with `ValidateVisual -CheckpointStep <step>` and pass the selected step to the SAC commands.
 
 First check the connection between CARLA, the trained policy and SAC with a short 270-step run. This writes to a separate directory. Then launch the experiment with the published 10,000-step budget:
 
@@ -178,18 +185,28 @@ Invoke-Item "$run/carla-sac-test/report/index.html"
 
 The last two commands require a completed test. Each evaluation folder contains aggregate rates in `evaluation.json` and per-scenario outcomes in `evaluation.csv`. Compare parking success, collision and timeout rates together. A small final center error can still occur in a failed attempt if the vehicle did not meet every parking criterion.
 
+## Four-camera policy and collision prevention
+
+Use fresh Windows and Linux run directories when upgrading. Recollect the four views and fine-tune from π0.5 base. The dataset stores each camera separately. The model uses full front and rear views plus a side-by-side image of the left and right views in its third image slot. This keeps the standard three-slot OpenPI input.
+
+CARLA predicts contact against the parked vehicles using their simulator bounding boxes and the ego vehicle's projected footprint. It can override the requested speed with braking. The controller also holds the vehicle once it is fully in the bay and near the target pose. The existing success conditions still apply. Evaluation records interventions, and the traces include requested and applied commands. `--no-collision-guard` disables predictive braking for a controlled comparison in CARLA. The guard models this scenario's stationary obstacles and approximate braking dynamics.
+
+The published data show two distinct failure modes. Twelve nominal runs timed out with a mean final center error of 0.625 m. Seven ended in contact. The old controller detected contact after the motion step and could request both throttle and brake near zero target speed. These findings motivate better stop handling and lateral views. The logged outcomes alone do not establish why each rollout failed.
+
+Start by benchmarking the four-view model without SAC using the new validation stage. A next experiment is to add expert recovery demonstrations from policy-visited states, including examples near the final stop and alongside the parked cars. Keep the validation and test seed ranges fixed. Introduce SAC only when the nominal policy parks reliably, and retain a residual only if the paired validation improves success without more collisions. Track braking interventions as well as collisions and timeouts.
+
 ## Data and evaluation
 
-The visual dataset is generated by the geometric expert in CARLA. Successful episodes contain synchronized front and rear views, state, action and timestamps. The training, validation and test seeds begin at 0, 100,000 and 2,000,000. The text prompt is fixed, and the position of the parking bay is supplied. This benchmark measures parking policies in its simulated scenario family. Reports retain success, collision, timeout, final pose and action traces.
+The visual dataset is generated by the geometric expert in CARLA. Successful episodes contain four synchronized RGB views (front, rear, left, right), vehicle state, applied action and timestamps. The training, validation and test seeds begin at 0, 100,000 and 2,000,000. The text prompt is fixed, and the position of the parking bay is supplied. This benchmark measures parking policies in its simulated scenario family. Reports retain success, collision, timeout, final pose and action traces.
 
 ## CARLA validation results
 
-The nominal π0.5 policy succeeded once in 20 validation scenarios. The SAC residual reduced the collision rate and increased the success rate on the same seeds. The held-out test was interrupted, so these figures apply to validation only.
+These historical results use the two-camera model. The held-out test was interrupted. The four-camera revision requires a new dataset and training run.
 
 | Policy | Successful | Collisions | Timeouts | Mean center error | Mean heading error |
 |---|---:|---:|---:|---:|---:|
-| π0.5 | 8/20 | 10/20 | 7/20 | 1.29 m | 3.52° |
-| π0.5 + SAC | 12/20 | 8/20 | 5/20 | 0.75 m | 3.87° |
+| π0.5 | 1/20 | 7/20 | 12/20 | 0.75 m | 3.52° |
+| π0.5 + SAC | 0/20 | 9/20 | 11/20 | 1.29 m | 3.87° |
 
 ### Successful parking example
 
