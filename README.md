@@ -174,6 +174,10 @@ First check the connection between CARLA, the trained policy and SAC with a shor
 
 The second command starts CARLA and the latest completed visual checkpoint, trains SAC, then evaluates both policies on the same 20 validation scenarios. It records the selected policy in `policy-selection.json` and automatically runs both policies on 30 held-out test scenarios starting at seed 2000000. Let the command finish through report generation. Repeating the Residual command starts SAC training again. The published reference run completed validation and was interrupted during test.
 
+The launcher uses the parking residual profile for new SAC runs. It preserves the stop and direction requested by the base policy and gradually removes residual authority over the last 1.2 m. Training metadata records the profile and evaluation reads it from the model directory. Keep that metadata with the SAC checkpoint. Archived checkpoints without a profile use their historical action mapping.
+
+Run `ValidateVisual` first. The launcher selects SAC only if validation success improves and the collision rate does not rise. If neither policy qualifies, the selection can be `none`. Both policies still appear in the final comparison. Every evaluated trajectory is available in `episode_traces.csv`, including the requested and applied commands, brake and slowdown events, and whether the car was inside the bay.
+
 ### 8. Read the results
 
 ```powershell
@@ -189,7 +193,7 @@ The last two commands require a completed test. Each evaluation folder contains 
 
 Use fresh Windows and Linux run directories when upgrading. Recollect the four views and fine-tune from π0.5 base. The dataset stores each camera separately. The model uses full front and rear views plus a side-by-side image of the left and right views in its third image slot. This keeps the standard three-slot OpenPI input.
 
-CARLA predicts contact against the parked vehicles using their simulator bounding boxes and the ego vehicle's projected footprint. It can override the requested speed with braking. The controller also holds the vehicle once it is fully in the bay and near the target pose. The existing success conditions still apply. Evaluation records interventions, and the traces include requested and applied commands. `--no-collision-guard` disables predictive braking for a controlled comparison in CARLA. The guard models this scenario's stationary obstacles and approximate braking dynamics.
+CARLA predicts contact against the parked vehicles using their simulator bounding boxes and the ego vehicle's projected footprint. When the requested speed is unsafe, it tries slower commands before braking. It accounts for current momentum at each candidate speed. The controller also holds the vehicle once it is fully in the bay and near the target pose. The existing success conditions still apply. Evaluation records interventions, and the traces include requested and applied commands. `--no-collision-guard` disables predictive braking for a controlled comparison in CARLA. The guard models this scenario's stationary obstacles and approximate braking dynamics.
 
 The published data show two distinct failure modes. Twelve nominal runs timed out with a mean final center error of 0.625 m. Seven ended in contact. The old controller detected contact after the motion step and could request both throttle and brake near zero target speed. These findings motivate better stop handling and lateral views. The logged outcomes alone do not establish why each rollout failed.
 

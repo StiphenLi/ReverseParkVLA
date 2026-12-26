@@ -6,9 +6,10 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from parking.core import rectangle
+from parking.core import GOAL, rectangle
 from parking.policies import RemotePi
-from parking.safety import predicted_contact
+from parking.residual import LEGACY, PARKING, residual_command
+from parking.safety import predicted_contact, safe_target_speed
 from parking.visual_data import CAMERAS, CAMERA_LAYOUT, load_episode
 from visual_eval import evaluate
 
@@ -56,3 +57,39 @@ class SurroundTests(unittest.TestCase):
         adjacent = rectangle([2.85, -1.29], 0, .3, .15)
         self.assertFalse(predicted_contact(pose, body, [adjacent], 0, 0, -1.3, 0))
         self.assertTrue(predicted_contact(pose, body, [adjacent], 0, 0, -1.3, .58))
+
+
+    def test_guard_slows_if_possible_and_brakes_if_momentum_is_unsafe(self):
+        pose = np.zeros(3)
+        body = rectangle([1.17, 0], 0, 4.38, 1.82)
+        behind = rectangle([-1.65, 0], 0, .5, 1.)
+        self.assertEqual(safe_target_speed(pose, body, [behind], 0, 0, -1.3, 0), -.65)
+        self.assertEqual(safe_target_speed(pose, body, [behind], -1.3, 0, -1.3, 0), 0)
+        self.assertEqual(safe_target_speed(pose, body, [behind], 0, 0, 1.3, 0), 1.3)
+
+    def test_residual_keeps_gear_stop_and_final_approach(self):
+        far = GOAL + [2., 0., 0.]
+        np.testing.assert_allclose(residual_command([.2, -.04], [1, 1], far, PARKING),
+                                   [.30, -.046])
+        np.testing.assert_allclose(residual_command([.2, 0], [-1, 1], far, PARKING), [.2, 0])
+        np.testing.assert_allclose(residual_command([.2, -.04], [1, 1], GOAL, PARKING),
+                                   [.2, -.04])
+        np.testing.assert_allclose(residual_command([.2, -.04], [1, 1], GOAL, LEGACY),
+                                   [.42, .16])
+
+    def test_sac_environment_uses_the_shared_residual_mapping(self):
+        from parking.experiment import make_rl
+        pose = GOAL + [2., 0., 0.]
+        state = np.zeros(7, np.float32)
+        applied = []
+        def step(action):
+            applied.append(action)
+            return state, dict(distance_m=2., success=False, collision=False,
+                               timeout=False, terminal=False)
+        core = SimpleNamespace(state=SimpleNamespace(q=pose), obs=lambda: state, step=step)
+        env = make_rl(core, lambda _: np.array([.2, -.04]), residual_profile=PARKING)
+        env.base = np.array([.2, -.04])
+        env.prev_dist = 2.
+        env.prev_act = np.zeros(2)
+        env.step([1, 1])
+        np.testing.assert_allclose(applied[0], [.30, -.046])

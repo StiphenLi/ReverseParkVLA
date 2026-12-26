@@ -127,4 +127,5 @@ class Parking:
         center_error=float(np.linalg.norm(poly.mean(0)-desired_center))
         return self.obs(),dict(success=success,collision=st.contact,timeout=timeout,
             terminal=terminal,distance_m=distance,center_error_m=center_error,
-            heading_deg=float(np.rad2deg(heading)),steps=st.step)
+            heading_deg=float(np.rad2deg(heading)),steps=st.step,
+            inside_bay=inside, settled_steps=st.settled)

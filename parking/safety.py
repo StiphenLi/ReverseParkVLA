@@ -34,3 +34,14 @@ def predicted_contact(pose, body, obstacles, speed, steer, target_speed, target_
                 if any(overlap(swept, obstacle) for obstacle in obstacles):
                     return True
     return False
+
+
+def safe_target_speed(pose, body, obstacles, speed, steer, target_speed, target_steer):
+    """Try slower commands before stopping against a stationary obstacle."""
+    for scale in (1.0, .5, .25):
+        candidate = target_speed * scale
+        if scale < 1 and abs(candidate) < .035:
+            break
+        if not predicted_contact(pose, body, obstacles, speed, steer, candidate, target_steer):
+            return candidate
+    return 0.0

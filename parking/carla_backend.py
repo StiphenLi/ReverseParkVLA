@@ -3,7 +3,7 @@ import math
 from queue import Empty,Queue
 import numpy as np
 from .core import BAY, GOAL, Parking, DT, MAX_SPEED, MAX_STEER, NEIGHBOURS, rectangle, validate_action, overlap, wrap
-from .safety import predicted_contact
+from .safety import safe_target_speed
 
 ROAD="""<OpenDRIVE><header revMajor="1" revMinor="4" name="parking" version="1.0" date="" north="0" south="0" east="0" west="0"/>
 <road name="test" length="120" id="1" junction="-1"><link/><planView>
@@ -146,14 +146,23 @@ class CarlaParking(Parking):
             and np.linalg.norm(q[:2] - GOAL[:2]) <= .35
             and abs(wrap(q[2] - GOAL[2])) <= math.radians(5)
         )
-        blocked = self.prevent_collisions and predicted_contact(
-            q, body, obstacles, self.state.speed, self.state.steer,
-            float(cmd[1] * MAX_SPEED), float(cmd[0] * MAX_STEER),
-        )
+        requested_speed = float(cmd[1] * MAX_SPEED)
+        safe_speed = requested_speed
+        if self.prevent_collisions and not parking_stop:
+            safe_speed = safe_target_speed(
+                q, body, obstacles, self.state.speed, self.state.steer,
+                requested_speed, float(cmd[0] * MAX_STEER),
+            )
+        blocked = safe_speed == 0 and abs(requested_speed) >= .035
+        slowdown = 0 < abs(safe_speed) < abs(requested_speed)
+        if parking_stop:
+            safe_speed = 0.0
         if blocked or parking_stop:
             cmd = np.array([np.clip(self.state.steer / MAX_STEER, -1, 1), 0], dtype=np.float32)
+        elif slowdown:
+            cmd[1] = safe_speed / MAX_SPEED
         self.applied_command = cmd
-        desired=float(cmd[1]*MAX_SPEED)
+        desired = safe_speed
         if abs(self.state.speed)<.08 and abs(desired)>.035:
             self.reverse=desired<0
         switching=(desired<-.035 and not self.reverse) or (desired>.035 and self.reverse)
@@ -177,7 +186,8 @@ class CarlaParking(Parking):
                 hit=True
         hit |= any(overlap(body, obstacle) for obstacle in obstacles)
         obs, outcome = self.score(hit, body)
-        outcome.update(safety_brake=bool(blocked), parking_stop=bool(parking_stop))
+        outcome.update(safety_brake=bool(blocked), safety_slowdown=bool(slowdown),
+                       parking_stop=bool(parking_stop))
         return obs, outcome
 
     def close(self):

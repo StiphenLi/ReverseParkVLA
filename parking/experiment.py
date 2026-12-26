@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import numpy as np
 from .core import Parking, validate_action
+from .residual import LEGACY, PARKING, residual_command
 from .artifacts import provenance, sha256, write_json
 from .policies import RidgePolicy,RemotePi,load_residual
 from .visual_data import CAMERAS
@@ -24,14 +25,15 @@ def nominal(args):
         return RemotePi(args.pi_host or args.host,args.pi_port)
     return RidgePolicy.load((args.model_dir or args.out)/"imitation.npz")
 
-def make_rl(core,policy,seed_start=0,seed_count=100000,residual_penalty=0.0):
+def make_rl(core,policy,seed_start=0,seed_count=100000,residual_penalty=0.0,
+            residual_profile=LEGACY):
     import gymnasium as gym
     from gymnasium import spaces
     class ResidualEnv(gym.Env):
         observation_space=spaces.Box(-np.inf,np.inf,(9,),dtype=np.float32)
         action_space=spaces.Box(-1.,1.,(2,),dtype=np.float32)
         def observe(self):
-            self.base=policy(core)
+            self.base=validate_action(policy(core))
             return np.concatenate((core.obs(),self.base)).astype(np.float32)
         def reset(self,*,seed=None,options=None):
             super().reset(seed=seed)
@@ -40,14 +42,16 @@ def make_rl(core,policy,seed_start=0,seed_count=100000,residual_penalty=0.0):
             self.prev_act=np.zeros(2)
             return self.observe(),{}
         def step(self,action):
-            correction=validate_action(action)*[.22,.20]
-            cmd=np.clip(self.base+correction,-1,1)
+            pose = core.state.q if residual_profile == PARKING else None
+            cmd = residual_command(self.base, action, pose, residual_profile)
             _,s=core.step(cmd)
-            reward=2*(self.prev_dist-s["distance_m"])-.025-.04*sum(abs(cmd-self.prev_act))
+            applied = getattr(core, "applied_command", cmd)
+            reward=2*(self.prev_dist-s["distance_m"])-.025-.04*sum(abs(applied-self.prev_act))
             reward-=residual_penalty*float(np.square(cmd-self.base).sum())
             reward-=.5*float(s.get("safety_brake", False))
+            reward-=.1*float(s.get("safety_slowdown", False))
             reward+=20*s["success"]-24*s["collision"]-4*s["timeout"]
-            self.prev_act=cmd
+            self.prev_act=applied
             self.prev_dist=s["distance_m"]
             done=s["terminal"] or s["timeout"]
             obs=np.concatenate((core.obs(),np.zeros(2))).astype(np.float32) if done else self.observe()
@@ -114,51 +118,66 @@ def demos(args,core):
     print(f"Accepted {accepted}/{args.episodes} demonstrations, {len(x)} labelled states including recovery data")
 
 def evaluate(args,core,base):
-    agent=None
+    agent = None
+    profile = LEGACY
+    model_dir = getattr(args, "model_dir", None) or args.out
     if args.compare_rl:
-        agent=load_residual((getattr(args,"model_dir",None) or args.out)/"residual")
+        metadata_path = model_dir / "training_metadata.json"
+        if metadata_path.is_file():
+            training_metadata = json.loads(metadata_path.read_text(encoding="utf8"))
+            profile = training_metadata.get("residual_profile", LEGACY)
+        agent = load_residual(model_dir / "residual")
     rows=[]
     trace_rows=[]
     for name in (["nominal","residual"] if agent else ["nominal"]):
         for seed in range(args.seed,args.seed+args.episodes):
             core.reset(seed)
             interventions = 0
+            slowdowns = 0
             while True:
                 b=validate_action(base(core))
                 action=b
                 if name=="residual":
                     state=np.concatenate((core.obs(),b)).astype(np.float32)
                     res,_=agent.predict(state,deterministic=True)
-                    action=np.clip(b+res*[.22,.20],-1,1)
+                    action = residual_command(b, res, core.state.q, profile)
                 prior=core.state.q.copy()
                 _,s=core.step(action)
                 interventions += int(s.get("safety_brake", False))
+                slowdowns += int(s.get("safety_slowdown", False))
                 applied = getattr(core, "applied_command", action)
-                if seed==args.seed:
-                    trace_rows.append(dict(policy=name,seed=seed,step=s["steps"],
-                        x_before=prior[0],y_before=prior[1],yaw_before=prior[2],
-                        x_after=core.state.q[0],y_after=core.state.q[1],yaw_after=core.state.q[2],
-                        nominal_steer=b[0],nominal_speed=b[1],requested_steer=action[0], requested_speed=action[1],
-                        applied_steer=applied[0], applied_speed=applied[1],
-                        measured_mps=core.state.speed,contact=s["collision"],
-                        safety_brake=s.get("safety_brake", False), parking_stop=s.get("parking_stop", False)))
+                trace_rows.append(dict(policy=name,seed=seed,step=s["steps"],
+                    x_before=prior[0],y_before=prior[1],yaw_before=prior[2],
+                    x_after=core.state.q[0],y_after=core.state.q[1],yaw_after=core.state.q[2],
+                    nominal_steer=b[0],nominal_speed=b[1],requested_steer=action[0], requested_speed=action[1],
+                    applied_steer=applied[0], applied_speed=applied[1],
+                    measured_mps=core.state.speed,contact=s["collision"],
+                    safety_brake=s.get("safety_brake", False), parking_stop=s.get("parking_stop", False),
+                    safety_slowdown=s.get("safety_slowdown", False),
+                    inside_bay=s.get("inside_bay", False), settled_steps=s.get("settled_steps", 0)))
                 if s["terminal"] or s["timeout"]: break
             print(f"Evaluation {name} {seed}: success={s['success']}, collision={s['collision']}", flush=True)
-            rows.append({"policy":name,"seed":seed,**s,"safety_brakes":interventions})
+            rows.append({"policy":name,"seed":seed,**s,"safety_brakes":interventions,"safety_slowdowns":slowdowns})
     with (args.out/"evaluation.csv").open("w",newline="",encoding="utf8") as f:
         w=csv.DictWriter(f,fieldnames=rows[0].keys());w.writeheader();w.writerows(rows)
-    with (args.out/"first_episode_trace.csv").open("w",newline="",encoding="utf8") as f:
-        w=csv.DictWriter(f,fieldnames=trace_rows[0].keys());w.writeheader();w.writerows(trace_rows)
+    for filename, traces in (
+        ("episode_traces.csv", trace_rows),
+        ("first_episode_trace.csv", [row for row in trace_rows if row["seed"] == args.seed]),
+    ):
+        with (args.out / filename).open("w", newline="", encoding="utf8") as f:
+            writer = csv.DictWriter(f, fieldnames=trace_rows[0].keys())
+            writer.writeheader()
+            writer.writerows(traces)
     report={}
     for name in dict.fromkeys(r["policy"] for r in rows):
         group=[r for r in rows if r["policy"]==name]
         report[name]={k:float(np.mean([r[k] for r in group])) for k in
-            ("success","collision","timeout","center_error_m","heading_deg","steps","safety_brakes")}
+            ("success","collision","timeout","center_error_m","heading_deg","steps","safety_brakes","safety_slowdowns")}
     (args.out/"evaluation.json").write_text(json.dumps(report,indent=2),encoding="utf8")
     metadata=provenance(args)
     metadata["policy_server"]=getattr(base,"metadata",None)
+    metadata["residual_profile"] = profile if agent is not None else None
     metadata["models"]={}
-    model_dir=getattr(args,"model_dir",None) or args.out
     for filename in ("imitation.npz","residual.zip"):
         path=model_dir/filename
         if path.is_file(): metadata["models"][filename]=sha256(path)
@@ -178,8 +197,10 @@ def main():
     p.add_argument("--compare-rl",action="store_true")
     p.add_argument("--no-collision-guard", action="store_true",
                    help="Disable predictive braking in CARLA for an ablation")
+    p.add_argument("--residual-profile", choices=[LEGACY, PARKING],
+                   help="Action limits for new SAC training; default depends on backend")
     p.add_argument("--residual-penalty",type=float,default=0.0,
-                   help="Reward penalty coefficient for squared applied corrections")
+                   help="Reward penalty coefficient for the squared residual request before safety filtering")
     p.add_argument("--save-rl-every",type=int,default=0,
                    help="Save an intermediate SAC checkpoint at this step interval")
     p.add_argument("--save-images",action="store_true")
@@ -197,6 +218,8 @@ def main():
     if args.episodes<1 or args.steps<1: p.error("positive steps and episodes required")
     if not math.isfinite(args.residual_penalty) or args.residual_penalty<0:
         p.error("--residual-penalty must be finite and nonnegative")
+    if args.residual_profile and args.stage != "train-rl":
+        p.error("--residual-profile applies to train-rl; evaluation reads the training metadata")
     if args.save_rl_every<0: p.error("--save-rl-every must be nonnegative")
     args.out.mkdir(parents=True,exist_ok=True)
     if args.stage=="train-rl" and (args.out/"residual.zip").exists():
@@ -216,13 +239,15 @@ def main():
         from stable_baselines3.common.monitor import Monitor
         from stable_baselines3.common.logger import configure as configure_logger
         torch.set_num_threads(1)
+        profile = args.residual_profile or (PARKING if args.backend == "carla" else LEGACY)
         metadata=provenance(args)
+        metadata["residual_profile"] = profile
         metadata["policy_server"]=getattr(base,"metadata",None)
         metadata["scenario_seed_range"]=[0,99999]
         source=(args.model_dir or args.out)/"imitation.npz"
         if args.policy=="ridge": metadata["imitation_sha256"]=sha256(source)
         write_json(args.out/"training_metadata.json",metadata)
-        env=Monitor(make_rl(core,base,residual_penalty=args.residual_penalty),str(args.out/"monitor.csv"))
+        env=Monitor(make_rl(core,base,residual_penalty=args.residual_penalty,residual_profile=profile),str(args.out/"monitor.csv"))
         model=SAC("MlpPolicy",env,device="cpu",seed=args.seed,learning_rate=3e-4,
                   buffer_size=100000,learning_starts=256,batch_size=128,gamma=.98,tau=.005,
                   policy_kwargs={"net_arch":[64,64]},verbose=1)

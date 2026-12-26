@@ -155,18 +155,21 @@ try {
     if ($Stage -eq 'CheckResidual') {
         $probeDir = Join-Path $RunRoot ("check-sac-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         "Testing SAC in $probeDir"
-        & $py -u -m parking.experiment train-rl --backend carla --policy pi05 --pi-port 8019 --seed 42 --steps 270 --residual-penalty 50 --save-rl-every 50 --out $probeDir
+        & $py -u -m parking.experiment train-rl --backend carla --policy pi05 --pi-port 8019 --seed 42 --steps 270 --residual-profile parking-v1 --residual-penalty 50 --save-rl-every 50 --out $probeDir
         if ($LASTEXITCODE -ne 0) { throw 'SAC preflight failed' }
         return
     }
     'Starting closed-loop residual SAC training'
-    & $py -u -m parking.experiment train-rl --backend carla --policy pi05 --pi-port 8019 --seed 42 --steps $ResidualSteps --residual-penalty 50 --save-rl-every 5000 --out "$RunRoot/carla-sac"
+    & $py -u -m parking.experiment train-rl --backend carla --policy pi05 --pi-port 8019 --seed 42 --steps $ResidualSteps --residual-profile parking-v1 --residual-penalty 50 --save-rl-every 5000 --out "$RunRoot/carla-sac"
     if ($LASTEXITCODE -ne 0) { throw "SAC training failed ($LASTEXITCODE). Check pi05-server.err.log." }
     & $py -u -m parking.experiment evaluate --backend carla --policy pi05 --pi-port 8019 --seed 100000 --episodes 20 --compare-rl --model-dir "$RunRoot/carla-sac" --out "$RunRoot/carla-sac-validation"
     if ($LASTEXITCODE -ne 0) { throw "Policy evaluation failed ($LASTEXITCODE)" }
     $paired=Get-Content "$RunRoot/carla-sac-validation/evaluation.json" -Raw | ConvertFrom-Json
-    $winner='nominal'
-    if ($paired.residual.success -ge $paired.nominal.success -and $paired.residual.collision -le $paired.nominal.collision -and ($paired.residual.success -gt $paired.nominal.success -or $paired.residual.collision -lt $paired.nominal.collision)) { $winner='residual' }
+    $winner = 'none'
+    if ($paired.nominal.success -gt 0) { $winner = 'nominal' }
+    if ($paired.residual.success -gt $paired.nominal.success -and $paired.residual.collision -le $paired.nominal.collision) {
+        $winner = 'residual'
+    }
     @{selected=$winner;validation=$paired} | ConvertTo-Json -Depth 6 | Set-Content "$RunRoot/policy-selection.json"
     & $py -u -m parking.experiment evaluate --backend carla --policy pi05 --pi-port 8019 --seed 2000000 --episodes 30 --compare-rl --model-dir "$RunRoot/carla-sac" --out "$RunRoot/carla-sac-test"
     if ($LASTEXITCODE -ne 0) { throw "Policy evaluation failed ($LASTEXITCODE)" }
