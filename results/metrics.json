@@ -1,0 +1,72 @@
+{
+  "policy": "guided_sac",
+  "simulator": "CARLA 0.9.15",
+  "collision_guard": true,
+  "training": {
+    "steps": 4000,
+    "batch": 1,
+    "seed": 42,
+    "workers": 0,
+    "guided_sac": {
+      "steps": 10000,
+      "updates": 9873,
+      "seed": 42,
+      "synthetic_states": 32768,
+      "initialization_updates": 3000,
+      "training_seed_range": [
+        0,
+        99999
+      ],
+      "discount": 0.98,
+      "entropy_coefficient": 0.005,
+      "target_update_rate": 0.005,
+      "correction_limits": [
+        0.85,
+        0.32
+      ]
+    }
+  },
+  "datasets": {
+    "train": {
+      "episodes": 100,
+      "frames": 16860
+    },
+    "validation": {
+      "episodes": 20,
+      "frames": 3356
+    },
+    "test": {
+      "episodes": 30,
+      "frames": 5049
+    }
+  },
+  "validation": {
+    "seed_first": 100000,
+    "seed_last": 100019,
+    "episodes": 20,
+    "success": 20,
+    "collision": 0,
+    "timeout": 0,
+    "mean_center_error_m": 0.366563,
+    "mean_heading_deg": 0.18247,
+    "mean_steps": 167.9,
+    "mean_safety_brakes": 0.0,
+    "mean_safety_slowdowns": 0.0,
+    "success_percent": 100.0
+  },
+  "test": {
+    "seed_first": 2000000,
+    "seed_last": 2000029,
+    "episodes": 30,
+    "success": 30,
+    "collision": 0,
+    "timeout": 0,
+    "mean_center_error_m": 0.368069,
+    "mean_heading_deg": 0.139048,
+    "mean_steps": 168.833333,
+    "mean_safety_brakes": 0.0,
+    "mean_safety_slowdowns": 0.0,
+    "success_percent": 100.0
+  },
+  "visual_source_revision": "726fe769147fa1bb43de3eb81d3288ee9b18d531"
+}

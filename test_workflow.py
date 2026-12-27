@@ -12,10 +12,8 @@ from unittest.mock import patch
 import numpy as np
 from parking.core import Parking
 from parking.data_check import audit_collections
-from parking.policies import load_residual
+from parking.policies import RidgePolicy, load_residual
 from pi05_pipeline import import_runtime_script
-
-ROOT=Path(__file__).resolve().parent
 
 
 def camera_fixture(path, side=1):
@@ -53,8 +51,14 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 WebsocketClientPolicy("127.0.0.1",8000,connection_timeout=.01)
 
-    def test_reference_checkpoint_loads_with_numpy_1(self):
-        model=load_residual(ROOT/"reference/residual.zip")
+    def test_residual_loads_on_cpu(self):
+        from stable_baselines3 import SAC
+        from parking.experiment import make_rl
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "residual.zip"
+            env = make_rl(Parking(), lambda _: np.zeros(2, np.float32))
+            SAC("MlpPolicy", env, device="cpu", seed=0).save(path)
+            model = load_residual(path)
         action,_=model.predict(np.zeros(9,np.float32),deterministic=True)
         self.assertEqual(action.shape,(2,))
         self.assertTrue(np.isfinite(action).all())
@@ -110,8 +114,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_model_directory_independent_of_output(self):
         from parking.experiment import nominal
-        args=SimpleNamespace(policy="ridge",out=Path("missing-results"),model_dir=ROOT/"reference")
-        model=nominal(args)
+        with tempfile.TemporaryDirectory() as d:
+            args=SimpleNamespace(policy="ridge",out=Path("missing-results"),model_dir=Path(d))
+            RidgePolicy.fit(np.zeros((2,7)),np.zeros((2,2))).save(args.model_dir/"imitation.npz")
+            model=nominal(args)
         env=Parking();env.reset(0)
         self.assertEqual(model(env).shape,(2,))
 
@@ -129,13 +135,20 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaises(SystemExit): main()
             backend.assert_not_called()
 
-    def test_report_counts_all_reference_outcomes(self):
+    def test_report_counts_paired_outcomes(self):
         from parking.report import build_report
         with tempfile.TemporaryDirectory() as d:
-            html=build_report(ROOT/"reference",Path(d))
+            (Path(d)/"evaluation.csv").write_text(
+                "policy,seed,success,collision,timeout,center_error_m,heading_deg,steps\n"
+                "nominal,3,True,False,False,0.2,1.0,160\n"
+                "residual,3,False,False,True,0.8,3.0,230\n"
+                "nominal,4,True,False,False,0.1,2.0,165\n"
+                "residual,4,True,False,False,0.1,1.0,166\n", encoding="utf8")
+            html=build_report(Path(d),Path(d))
             result=json.loads((Path(d)/"summary.json").read_text())
-            self.assertEqual(result["policies"]["nominal"]["success"],20)
-            self.assertEqual(result["paired"]["nominal_only"],20)
+            self.assertEqual(result["policies"]["nominal"]["success"],2)
+            self.assertEqual(result["paired"]["nominal_only"],1)
+            self.assertEqual(result["paired"]["both_success"],1)
             self.assertIn("data:image/png;base64,",html.read_text(encoding="utf8"))
 
 

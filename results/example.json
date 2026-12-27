@@ -1,0 +1,29 @@
+{
+  "seed": 100000,
+  "policy": "guided_sac",
+  "success": true,
+  "collision": false,
+  "timeout": false,
+  "steps": 168,
+  "seconds": 16.8,
+  "center_error_m": 0.37685599871394176,
+  "heading_error_deg": 0.10916137695314138,
+  "safety_brakes": 0,
+  "safety_slowdowns": 0,
+  "views": [
+    "front",
+    "rear",
+    "left",
+    "right"
+  ],
+  "sample_steps": [
+    0,
+    84,
+    168
+  ],
+  "carla_frames": [
+    202,
+    286,
+    370
+  ]
+}

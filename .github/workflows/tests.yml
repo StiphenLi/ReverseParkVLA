@@ -18,9 +18,9 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s . -p "test_*.py" -v
       - run: python -m parking.doctor
-      - run: python replay_reference.py --out runs/ci-reference
-      - run: python -m parking.report --run runs/ci-reference
+      - run: python -m parking.experiment evaluate --backend bike --policy expert --episodes 3 --out runs/ci
+      - run: python -m parking.report --run runs/ci
       - uses: actions/upload-artifact@v4
         with:
-          name: reference-${{ matrix.os }}-${{ matrix.python }}
-          path: runs/ci-reference/
+          name: smoke-${{ matrix.os }}-${{ matrix.python }}
+          path: runs/ci/report/

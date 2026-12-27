@@ -182,14 +182,18 @@ def main():
     policy=create_trained_policy(config,args.checkpoint)
     if args.warmup_episode:
         states, _, *views = load_episode(args.warmup_episode, require_timing=True, surround=True)
-        logging.info("Compiling policy with a recorded training observation")
-        initial_rng = policy._rng
-        result = policy.infer(policy_observation(states[0], [view[0] for view in views], TASK))
-        policy._rng = initial_rng
-        actions = np.asarray(result["actions"])
-        if actions.shape != (10, 2) or not np.isfinite(actions).all():
-            raise ValueError("Invalid policy warm-up prediction")
-        logging.info("Policy warm-up completed with finite actions")
+        warmup = policy_observation(states[0], [view[0] for view in views], TASK)
+    else:
+        # Compile before opening the server even when only the released adapter is installed.
+        warmup = policy_observation(np.zeros(7, np.float32), [np.zeros((224,224,3), np.uint8) for _ in CAMERAS], TASK)
+    logging.info("Compiling the four-camera policy")
+    initial_rng = policy._rng
+    result = policy.infer(warmup)
+    policy._rng = initial_rng
+    actions = np.asarray(result["actions"])
+    if actions.shape != (10, 2) or not np.isfinite(actions).all():
+        raise ValueError("Invalid policy warm-up prediction")
+    logging.info("Policy warm-up completed with finite actions")
     metadata={**config.policy_metadata,"checkpoint":str(args.checkpoint),
               "norm_stats_sha256":sha256(args.checkpoint/"assets"/DATASET/"norm_stats.json")}
     WebsocketPolicyServer(policy=policy,host="127.0.0.1",port=args.port,metadata=metadata).serve_forever()

@@ -22,7 +22,15 @@ def nominal(args):
     if args.policy=="expert": return lambda env:env.expert()
     if args.policy=="pi05":
         if args.backend!="carla": raise ValueError("pi05 requires camera images from CARLA")
-        return RemotePi(args.pi_host or args.host,args.pi_port)
+        remote = RemotePi(args.pi_host or args.host, args.pi_port)
+        if getattr(args, "guided", None):
+            from .guided import GuidedPolicy
+            try:
+                return GuidedPolicy(remote, args.guided)
+            except Exception:
+                remote.close()
+                raise
+        return remote
     return RidgePolicy.load((args.model_dir or args.out)/"imitation.npz")
 
 def make_rl(core,policy,seed_start=0,seed_count=100000,residual_penalty=0.0,
@@ -129,9 +137,16 @@ def evaluate(args,core,base):
         agent = load_residual(model_dir / "residual")
     rows=[]
     trace_rows=[]
-    for name in (["nominal","residual"] if agent else ["nominal"]):
+    policies = ["nominal", "residual"] if agent else ["nominal"]
+    if getattr(args, "guided", None):
+        policies = ["guided_sac"]
+    for name in policies:
         for seed in range(args.seed,args.seed+args.episodes):
             core.reset(seed)
+            example = None
+            if getattr(args, "illustrate", False):
+                from .example import Rollout
+                example = Rollout(core)
             interventions = 0
             slowdowns = 0
             while True:
@@ -143,6 +158,8 @@ def evaluate(args,core,base):
                     action = residual_command(b, res, core.state.q, profile)
                 prior=core.state.q.copy()
                 _,s=core.step(action)
+                if example is not None:
+                    example.record(core)
                 interventions += int(s.get("safety_brake", False))
                 slowdowns += int(s.get("safety_slowdown", False))
                 applied = getattr(core, "applied_command", action)
@@ -158,6 +175,8 @@ def evaluate(args,core,base):
                 if s["terminal"] or s["timeout"]: break
             print(f"Evaluation {name} {seed}: success={s['success']}, collision={s['collision']}", flush=True)
             rows.append({"policy":name,"seed":seed,**s,"safety_brakes":interventions,"safety_slowdowns":slowdowns})
+            if example is not None:
+                example.render(args.out, rows[-1])
     with (args.out/"evaluation.csv").open("w",newline="",encoding="utf8") as f:
         w=csv.DictWriter(f,fieldnames=rows[0].keys());w.writeheader();w.writerows(rows)
     for filename, traces in (
@@ -195,6 +214,8 @@ def main():
     p.add_argument("--episodes",type=int,default=40)
     p.add_argument("--steps",type=int,default=30000)
     p.add_argument("--compare-rl",action="store_true")
+    p.add_argument("--illustrate", action="store_true", help="Render one CARLA evaluation with four camera views")
+    p.add_argument("--guided", type=Path, help="Evaluate the learned SAC actor with the visual policy")
     p.add_argument("--no-collision-guard", action="store_true",
                    help="Disable predictive braking in CARLA for an ablation")
     p.add_argument("--residual-profile", choices=[LEGACY, PARKING],
@@ -213,8 +234,13 @@ def main():
     if args.seed<0: p.error("--seed must be nonnegative")
     if args.save_images and args.backend!="carla": p.error("record cameras with --backend carla")
     if args.save_images and args.stage!="demos": p.error("--save-images is only used by demos")
-    if args.compare_rl and args.stage!="evaluate": p.error("--compare-rl is only used by evaluate")
+    if args.compare_rl and args.stage != "evaluate":
+        p.error("residual evaluation flags require evaluate")
+    if args.illustrate and (args.stage != "evaluate" or args.backend != "carla" or args.episodes != 1 or args.compare_rl):
+        p.error("--illustrate requires one CARLA evaluation episode and one policy")
     if args.policy=="pi05" and args.backend!="carla": p.error("pi05 requires --backend carla")
+    if args.guided and (args.stage != "evaluate" or args.policy != "pi05" or args.compare_rl):
+        p.error("--guided requires a stand-alone pi05 evaluation")
     if args.episodes<1 or args.steps<1: p.error("positive steps and episodes required")
     if not math.isfinite(args.residual_penalty) or args.residual_penalty<0:
         p.error("--residual-penalty must be finite and nonnegative")

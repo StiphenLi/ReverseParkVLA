@@ -1,0 +1,97 @@
+{
+  "base": "gs://openpi-assets/checkpoints/pi05_base/params",
+  "step": 3999,
+  "parameters_sha256": "36c7ff064f7289c9d5827a405df6cf6982659227d94f72bff673580ede874ae3",
+  "files": {
+    "policy.npz": "3fe6a8d5929b122e7b8d029a8bade2e861bb2e860abd33265a1ebbb9b9a1de70",
+    "norm_stats.json": "0c7c501508e97ce8e76b451b2f312996b765dc255313b07cd10ec09e8d8dd801"
+  },
+  "tensors": {
+    "PaliGemma.llm.layers.attn.attn_vec_einsum_1.lora_a": [
+      18,
+      8,
+      256,
+      32
+    ],
+    "PaliGemma.llm.layers.attn.attn_vec_einsum_1.lora_b": [
+      18,
+      8,
+      32,
+      1024
+    ],
+    "PaliGemma.llm.layers.attn.kv_einsum_1.lora_a": [
+      18,
+      2,
+      1,
+      1024,
+      32
+    ],
+    "PaliGemma.llm.layers.attn.kv_einsum_1.lora_b": [
+      18,
+      2,
+      1,
+      32,
+      256
+    ],
+    "PaliGemma.llm.layers.attn.q_einsum_1.lora_a": [
+      18,
+      8,
+      1024,
+      32
+    ],
+    "PaliGemma.llm.layers.attn.q_einsum_1.lora_b": [
+      18,
+      8,
+      32,
+      256
+    ],
+    "PaliGemma.llm.layers.mlp_1.gating_einsum_lora_a": [
+      18,
+      2,
+      1024,
+      32
+    ],
+    "PaliGemma.llm.layers.mlp_1.gating_einsum_lora_b": [
+      18,
+      2,
+      32,
+      4096
+    ],
+    "PaliGemma.llm.layers.mlp_1.linear_lora_a": [
+      18,
+      4096,
+      32
+    ],
+    "PaliGemma.llm.layers.mlp_1.linear_lora_b": [
+      18,
+      32,
+      1024
+    ]
+  },
+  "controller": "guided_sac",
+  "actor_tensors": {
+    "sac.b0": [
+      128
+    ],
+    "sac.b1": [
+      128
+    ],
+    "sac.b2": [
+      2
+    ],
+    "sac.w0": [
+      128,
+      12
+    ],
+    "sac.w1": [
+      128,
+      128
+    ],
+    "sac.w2": [
+      2,
+      128
+    ]
+  },
+  "actor_parameters": 18434,
+  "trainable_parameters": 22118400
+}
