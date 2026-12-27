@@ -16,6 +16,8 @@ def make_backend(args):
     from .carla_backend import CarlaParking
     backend = CarlaParking(args.host, args.carla_port)
     backend.prevent_collisions = not args.no_collision_guard
+    backend.precise_stop = bool(args.guided)
+    backend.challenge = args.challenge
     return backend
 
 def nominal(args):
@@ -26,7 +28,7 @@ def nominal(args):
         if getattr(args, "guided", None):
             from .guided import GuidedPolicy
             try:
-                return GuidedPolicy(remote, args.guided)
+                return GuidedPolicy(remote, args.guided, args.replan_every)
             except Exception:
                 remote.close()
                 raise
@@ -144,6 +146,8 @@ def evaluate(args,core,base):
         for seed in range(args.seed,args.seed+args.episodes):
             core.reset(seed)
             example = None
+            initial_calls = getattr(base, "calls", 0)
+            precision_steps = 0
             if getattr(args, "illustrate", False):
                 from .example import Rollout
                 example = Rollout(core)
@@ -158,6 +162,7 @@ def evaluate(args,core,base):
                     action = residual_command(b, res, core.state.q, profile)
                 prior=core.state.q.copy()
                 _,s=core.step(action)
+                precision_steps += int(getattr(core, "finishing", False))
                 if example is not None:
                     example.record(core)
                 interventions += int(s.get("safety_brake", False))
@@ -171,10 +176,16 @@ def evaluate(args,core,base):
                     measured_mps=core.state.speed,contact=s["collision"],
                     safety_brake=s.get("safety_brake", False), parking_stop=s.get("parking_stop", False),
                     safety_slowdown=s.get("safety_slowdown", False),
+                    precision_stop=getattr(core, "finishing", False),
                     inside_bay=s.get("inside_bay", False), settled_steps=s.get("settled_steps", 0)))
                 if s["terminal"] or s["timeout"]: break
             print(f"Evaluation {name} {seed}: success={s['success']}, collision={s['collision']}", flush=True)
             rows.append({"policy":name,"seed":seed,**s,"safety_brakes":interventions,"safety_slowdowns":slowdowns})
+            if getattr(args, "guided", None):
+                rows[-1].update(profile=core.profile, side=core.side, precision_steps=precision_steps,
+                                visual_calls=base.calls - initial_calls)
+                print(f"  {core.profile} error={s['center_error_m']:.3f} m, heading={s['heading_deg']:.2f} deg, "
+                      f"steps={s['steps']}, visual calls={base.calls-initial_calls}", flush=True)
             if example is not None:
                 example.render(args.out, rows[-1])
     with (args.out/"evaluation.csv").open("w",newline="",encoding="utf8") as f:
@@ -192,6 +203,9 @@ def evaluate(args,core,base):
         group=[r for r in rows if r["policy"]==name]
         report[name]={k:float(np.mean([r[k] for r in group])) for k in
             ("success","collision","timeout","center_error_m","heading_deg","steps","safety_brakes","safety_slowdowns")}
+        if name == "guided_sac":
+            report[name]["visual_calls"] = float(np.mean([r["visual_calls"] for r in group]))
+            report[name]["parking_stop"] = float(np.mean([r["parking_stop"] for r in group]))
     (args.out/"evaluation.json").write_text(json.dumps(report,indent=2),encoding="utf8")
     metadata=provenance(args)
     metadata["policy_server"]=getattr(base,"metadata",None)
@@ -216,6 +230,9 @@ def main():
     p.add_argument("--compare-rl",action="store_true")
     p.add_argument("--illustrate", action="store_true", help="Render one CARLA evaluation with four camera views")
     p.add_argument("--guided", type=Path, help="Evaluate the learned SAC actor with the visual policy")
+    p.add_argument("--challenge", action="store_true", help="Vary the starting pose, neighbors and weather")
+    p.add_argument("--replan-every", type=int, choices=range(1, 11), default=4,
+                   help="Ticks per visual prediction during guided evaluation")
     p.add_argument("--no-collision-guard", action="store_true",
                    help="Disable predictive braking in CARLA for an ablation")
     p.add_argument("--residual-profile", choices=[LEGACY, PARKING],
@@ -241,6 +258,10 @@ def main():
     if args.policy=="pi05" and args.backend!="carla": p.error("pi05 requires --backend carla")
     if args.guided and (args.stage != "evaluate" or args.policy != "pi05" or args.compare_rl):
         p.error("--guided requires a stand-alone pi05 evaluation")
+    if args.challenge and (args.stage != "evaluate" or args.backend != "carla"):
+        p.error("--challenge requires evaluation in CARLA")
+    if args.guided and args.no_collision_guard:
+        p.error("Guided parking requires the predictive collision guard")
     if args.episodes<1 or args.steps<1: p.error("positive steps and episodes required")
     if not math.isfinite(args.residual_penalty) or args.residual_penalty<0:
         p.error("--residual-penalty must be finite and nonnegative")

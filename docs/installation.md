@@ -102,11 +102,12 @@ $paths = @{ RunRoot = $run; LinuxStorage = $work }
 
 `Install` reads the base on CPU, inserts ten learned LoRA matrices, writes an inference-only Orbax checkpoint under `$work/pi05/released`, then reloads it. The parameter fingerprint and normalization checksum must match the original training checkpoint. An existing installation is verified in place. The Windows client loads the paired SAC actor directly from the same `model/policy.npz` file. The package contains no optimizer state. Use a separate training run for fine-tuning.
 
-`Demo` compiles the policy, starts one CARLA server, runs a closed-loop episode and shuts both services down. The launcher writes `cameras.png`, `trajectory.png`, `example.json` and local traces in `$run/demo-<seed>`. Choose another start with `-ExampleSeed 100005`. For the full benchmark use the two independent commands below.
+`Demo` compiles the policy, starts one CARLA server, runs a closed-loop episode and shuts both services down. The launcher writes `cameras.png`, `trajectory.png`, `example.json` and local traces in `$run/demo-<seed>`. Choose another start with `-ExampleSeed 100005`. Use the [evaluation guide](evaluation.md) to reproduce the camera cadence, final stopping behavior and challenge conditions.
 
 ```powershell
 .\scripts\run_windows_pipeline.ps1 @paths -Stage Evaluate -Split validation
 .\scripts\run_windows_pipeline.ps1 @paths -Stage Evaluate -Split test
+.\scripts\run_windows_pipeline.ps1 @paths -Stage Evaluate -Split challenge
 Invoke-Item "$run/released-test/report/index.html"
 ```
 

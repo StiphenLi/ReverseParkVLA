@@ -24,6 +24,64 @@ def is_true(value):
     return str(value).lower() in ("true", "1")
 
 
+def guided_summary(rows):
+    """Summarize every attempt, including timeouts and contacts."""
+    if not rows:
+        raise ValueError("An evaluation set cannot be empty")
+    if len({int(row["seed"]) for row in rows}) != len(rows):
+        raise ValueError("Repeated scenario seed")
+    errors = np.array([float(row["center_error_m"]) for row in rows])
+    if not np.isfinite(errors).all() or np.any(errors < 0):
+        raise ValueError("Invalid center error")
+    episodes = len(rows)
+    outcomes = {name: sum(is_true(row[name]) for row in rows)
+                for name in ("success", "collision", "timeout")}
+    for row in rows:
+        if sum(is_true(row[key]) for key in outcomes) != 1:
+            raise ValueError(f"Invalid outcome for seed {row['seed']}")
+        if not 0 < int(row["visual_calls"]) <= int(row["steps"]):
+            raise ValueError(f"Invalid visual call count for seed {row['seed']}")
+    steps = sum(int(row["steps"]) for row in rows)
+    calls = sum(int(row["visual_calls"]) for row in rows)
+    return {
+        "episodes": episodes,
+        **outcomes,
+        "success_percent": round(100 * outcomes["success"] / episodes, 2),
+        "mean_center_error_m": round(float(errors.mean()), 6),
+        "p95_center_error_m": round(float(np.percentile(errors, 95)), 6),
+        "max_center_error_m": round(float(errors.max()), 6),
+        "mean_heading_deg": round(float(np.mean([float(row["heading_deg"]) for row in rows])), 6),
+        "mean_steps": round(steps / episodes, 6),
+        "mean_seconds": round(steps * DT / episodes, 4),
+        "control_steps": steps,
+        "visual_calls": calls,
+        "mean_visual_calls": round(calls / episodes, 3),
+        "brake_held_at_end": sum(is_true(row["parking_stop"]) for row in rows),
+        "safety_brakes": sum(int(row["safety_brakes"]) for row in rows),
+        "safety_slowdowns": sum(int(row["safety_slowdowns"]) for row in rows),
+    }
+
+
+def profile_table(profiles):
+    if not profiles:
+        return ""
+    table = "".join(
+        f"<tr><td>{html.escape(name)}</td><td>{s['success']}/{s['episodes']}</td>"
+        f"<td>{s['collision']}</td><td>{s['brake_held_at_end']}/{s['episodes']}</td>"
+        f"<td>{100*s['mean_center_error_m']:.2f}</td><td>{100*s['p95_center_error_m']:.2f}</td>"
+        f"<td>{s['mean_visual_calls']:.1f}</td><td>{s['mean_seconds']:.2f}</td></tr>"
+        for name, s in profiles.items()
+    )
+    return (
+        '<h2>Guided parking by scenario</h2><div style="overflow-x:auto"><table>'
+        "<tr><th>Profile</th><th>Parked</th><th>Collisions</th><th>Brake held at end</th>"
+        "<th>Mean error (cm)</th><th>95th percentile (cm)</th><th>Mean visual calls</th>"
+        f"<th>Mean simulated time (s)</th></tr>{table}</table></div>"
+        "<p>Errors measure the vehicle center relative to the prescribed target. "
+        "The count of visual predictions excludes the initial compilation call.</p>"
+    )
+
+
 def build_report(folder, output=None):
     import matplotlib
     matplotlib.use("Agg")
@@ -88,7 +146,14 @@ def build_report(folder, output=None):
         if a.keys()!=b.keys(): raise ValueError("nominal and residual evaluation seeds do not match")
         paired={"both_success":sum(a[s] and b[s] for s in a),"nominal_only":sum(a[s] and not b[s] for s in a),
                 "residual_only":sum(not a[s] and b[s] for s in a),"both_fail":sum(not a[s] and not b[s] for s in a)}
-    write_json(output/"summary.json",{"policies":summary,"paired":paired})
+    profiles = {}
+    if "guided_sac" in groups and "profile" in rows[0]:
+        guided = groups["guided_sac"]
+        for name in dict.fromkeys(row["profile"] for row in guided):
+            profiles[name] = guided_summary([row for row in guided if row["profile"] == name])
+    write_json(output/"summary.json",{"policies":summary,"paired":paired,"profiles":profiles})
+    comparison = ("<h2>Paired comparison</h2><pre>" + html.escape(json.dumps(paired,indent=2)) +
+                  "</pre>") if paired else ""
     table="".join(f"<tr><td>{html.escape(n)}</td><td>{s['success']}/{s['episodes']}</td><td>{s['collision']}/{s['episodes']}</td><td>{s['timeout']}/{s['episodes']}</td><td>{s['center_error_m']:.3f}</td><td>{s['heading_deg']:.3f}</td></tr>" for n,s in summary.items())
     pictures="".join(f'<img alt="{p.stem}" src="data:image/png;base64,{base64.b64encode(p.read_bytes()).decode()}">' for p in images)
     metadata_path=folder/"evaluation_metadata.json"
@@ -98,7 +163,7 @@ def build_report(folder, output=None):
 <h1>ReversePark VLA results</h1><p>Source: {html.escape(str(folder.resolve()))}. Errors include failures and timeouts.</p>
 <table><tr><th>Policy</th><th>Successes</th><th>Collisions</th><th>Timeouts</th><th>Center (m)</th><th>Heading (°)</th></tr>{table}</table>
 {pictures}<p>The trajectory shows the first episode. Gray rectangles show CPU benchmark geometry. CARLA vehicle dimensions can differ.</p>
-<h2>Paired comparison</h2><pre>{html.escape(json.dumps(paired,indent=2,ensure_ascii=False))}</pre>
+{profile_table(profiles)}{comparison}
 <details><summary>Provenance and configuration</summary><pre>{html.escape(json.dumps(metadata,indent=2,ensure_ascii=False))}</pre></details></html>'''
     (output/"index.html").write_text(content,encoding="utf8")
     return output/"index.html"

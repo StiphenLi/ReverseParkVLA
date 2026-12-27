@@ -1,13 +1,16 @@
 {
   "seed": 100000,
   "policy": "guided_sac",
+  "profile": "standard",
+  "visual_calls": 47,
+  "precision_steps": 27,
   "success": true,
   "collision": false,
   "timeout": false,
-  "steps": 168,
-  "seconds": 16.8,
-  "center_error_m": 0.37685599871394176,
-  "heading_error_deg": 0.10916137695314138,
+  "steps": 186,
+  "seconds": 18.6,
+  "center_error_m": 0.003274214712586443,
+  "heading_error_deg": 0.27390289306641474,
   "safety_brakes": 0,
   "safety_slowdowns": 0,
   "views": [
@@ -18,12 +21,12 @@
   ],
   "sample_steps": [
     0,
-    84,
-    168
+    93,
+    186
   ],
   "carla_frames": [
-    202,
-    286,
-    370
+    261,
+    354,
+    447
   ]
 }

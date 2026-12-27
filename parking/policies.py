@@ -59,6 +59,9 @@ class RemotePi:
     def close(self):
         self.policy.close()
     def __call__(self,env):
+        return self.predict_chunk(env)[0].copy()
+
+    def predict_chunk(self,env):
         images = env.images()
         if getattr(self, "metadata", {}).get("camera_layout") == CAMERA_LAYOUT:
             obs = policy_observation(env.obs(), images, PROMPT)
@@ -70,4 +73,4 @@ class RemotePi:
         a=np.asarray(self.policy.infer(obs)["actions"])
         if a.ndim!=2 or not len(a) or a.shape[1]!=2 or not np.isfinite(a).all():
             raise ValueError("invalid action chunk from openpi")
-        return np.clip(a[0,:2],-1,1).astype(np.float32)
+        return np.clip(a,-1,1).astype(np.float32)

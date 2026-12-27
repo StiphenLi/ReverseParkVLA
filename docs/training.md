@@ -88,10 +88,13 @@ At inference the [actor](../parking/guided.py) sees the seven state values, two 
 
 ## Evaluate the selected controller
 
+Guided evaluation uses the [four-tick visual cadence and precise stop](evaluation.md). SAC training continues to sample a new visual action at every tick and uses the original parking stop. The deployment changes require no retraining.
+
 Compare the validation result with the visual baseline on the same 20 seeds. The release required more successful parks and no additional collisions. After selection, run the 30 test scenarios. This command uses the local visual step and its matching actor.
 
 ```powershell
 .\scripts\run_windows_pipeline.ps1 @paths -Stage Evaluate -Split test -CheckpointStep 3999
+.\scripts\run_windows_pipeline.ps1 @paths -Stage Evaluate -Split challenge -CheckpointStep 3999
 Invoke-Item "$run/released-test/report/index.html"
 ```
 

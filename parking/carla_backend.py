@@ -4,6 +4,8 @@ from queue import Empty,Queue
 import numpy as np
 from .core import BAY, GOAL, Parking, DT, MAX_SPEED, MAX_STEER, NEIGHBOURS, rectangle, validate_action, overlap, wrap
 from .safety import safe_target_speed
+from .precision import MAX_APPROACH_SPEED, final_command
+from .scenarios import TESLA, challenge
 
 ROAD="""<OpenDRIVE><header revMajor="1" revMinor="4" name="parking" version="1.0" date="" north="0" south="0" east="0" west="0"/>
 <road name="test" length="120" id="1" junction="-1"><link/><planView>
@@ -21,6 +23,9 @@ class CarlaParking(Parking):
         self.c=carla
         client=carla.Client(host,port)
         self.prevent_collisions = True
+        self.precise_stop = False
+        self.challenge = False
+        self.original_weather = None
         self.client=client  # Keep sensor streams alive for the full session.
         client.set_timeout(30.)
         if not client.get_server_version().startswith("0.9.15"):
@@ -60,11 +65,27 @@ class CarlaParking(Parking):
     def reset(self,seed):
         self.clear()
         super().reset(seed)
+        self.replan = False
+        self.finishing = False
+        self.hold_brake = False
+        self.speed_pause = False
+        self.profile = "standard"
+        neighbours = [(TESLA, (x, -1.88, np.pi/2)) for x in NEIGHBOURS]
+        if self.challenge:
+            from .core import reference
+            scenario = challenge(seed)
+            self.profile = scenario.name
+            self.side, self.state.q = scenario.side, scenario.start
+            self.path = reference(self.side)
+            neighbours = scenario.parked
+            if self.original_weather is None:
+                self.original_weather = self.world.get_weather()
+            self.world.set_weather(getattr(self.c.WeatherParameters, scenario.weather))
         lib=self.world.get_blueprint_library()
-        bp=lib.find("vehicle.tesla.model3")
+        bp=lib.find(TESLA)
         self.parked=[]
-        for x in NEIGHBOURS:
-            car=self.spawn(bp,self.transform([x,-1.88,np.pi/2]))
+        for vehicle, pose in neighbours:
+            car=self.spawn(lib.find(vehicle), self.transform(pose))
             self.parked.append(car)
             car.set_simulate_physics(False)
         q=self.state.q.copy()
@@ -141,11 +162,24 @@ class CarlaParking(Parking):
         body = self.actor_rectangle(self.ego)
         obstacles = [self.actor_rectangle(car) for car in self.parked]
         q = self.state.q
+        inside = np.all(body >= BAY.min(0)) and np.all(body <= BAY.max(0))
         parking_stop = (
-            np.all(body >= BAY.min(0)) and np.all(body <= BAY.max(0))
-            and np.linalg.norm(q[:2] - GOAL[:2]) <= .35
+            inside and np.linalg.norm(q[:2] - GOAL[:2]) <= .35
             and abs(wrap(q[2] - GOAL[2])) <= math.radians(5)
         )
+        if self.precise_stop and (inside or self.finishing):
+            # Take over early only if the entire body is inside and the remaining
+            # path is aligned and clear. Otherwise retain the original stop rule.
+            finish = final_command(q, body, self.state.speed)
+            if self.finishing or parking_stop or finish[1] < 0:
+                self.finishing = True
+                self.speed_pause = (self.state.speed < -MAX_APPROACH_SPEED or
+                                    (self.speed_pause and abs(self.state.speed) > .035))
+                cmd = np.zeros(2, np.float32) if self.hold_brake or self.speed_pause else finish
+                parking_stop = bool(cmd[1] == 0)
+                # A transient speed excursion commands an immediate brake. Recheck
+                # the entire corridor once stationary, never bypass the collision guard.
+                self.hold_brake = self.hold_brake or (parking_stop and not self.speed_pause)
         requested_speed = float(cmd[1] * MAX_SPEED)
         safe_speed = requested_speed
         if self.prevent_collisions and not parking_stop:
@@ -155,6 +189,7 @@ class CarlaParking(Parking):
             )
         blocked = safe_speed == 0 and abs(requested_speed) >= .035
         slowdown = 0 < abs(safe_speed) < abs(requested_speed)
+        self.replan = blocked or slowdown
         if parking_stop:
             safe_speed = 0.0
         if blocked or parking_stop:
@@ -192,4 +227,6 @@ class CarlaParking(Parking):
 
     def close(self):
         self.clear()
+        if self.original_weather is not None:
+            self.world.set_weather(self.original_weather)
         self.world.apply_settings(self.old_settings)

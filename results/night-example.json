@@ -1,0 +1,32 @@
+{
+  "seed": 3000003,
+  "policy": "guided_sac",
+  "profile": "night",
+  "visual_calls": 48,
+  "precision_steps": 27,
+  "success": true,
+  "collision": false,
+  "timeout": false,
+  "steps": 190,
+  "seconds": 19.0,
+  "center_error_m": 0.007860918439806524,
+  "heading_error_deg": 0.3013458251953008,
+  "safety_brakes": 0,
+  "safety_slowdowns": 0,
+  "views": [
+    "front",
+    "rear",
+    "left",
+    "right"
+  ],
+  "sample_steps": [
+    0,
+    95,
+    190
+  ],
+  "carla_frames": [
+    268,
+    363,
+    458
+  ]
+}

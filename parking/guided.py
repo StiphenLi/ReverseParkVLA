@@ -33,8 +33,14 @@ def corrected(nominal, residual):
 class GuidedPolicy:
     """Run just the deterministic mean of the SAC actor, with no Python object deserialization."""
 
-    def __init__(self, base, path):
+    def __init__(self, base, path, replan_every=1):
+        if not 1 <= replan_every <= 10:
+            raise ValueError("Replanning interval must fit the ten-action horizon")
         self.base = base
+        self.replan_every = replan_every
+        self.chunk = None
+        self.next_tick = None
+        self.calls = 0
         self.layers = []
         with np.load(path, allow_pickle=False) as archive:
             for i, shape in enumerate(LAYERS):
@@ -48,6 +54,7 @@ class GuidedPolicy:
         self.metadata = {
             **getattr(base, "metadata", {}),
             "controller": "guided-sac",
+            "replan_every": self.replan_every,
             "controller_sha256": sha256(Path(path)),
         }
 
@@ -58,7 +65,18 @@ class GuidedPolicy:
         return np.tanh(w @ x + b)
 
     def __call__(self, core):
-        nominal = self.base(core)
+        # Only the visual prediction is reused. The actor and guard still run at 10 Hz.
+        tick = core.state.step
+        if tick == 0 or tick != self.next_tick or getattr(core, "replan", False):
+            self.chunk = None
+        if self.chunk is None or not len(self.chunk):
+            if self.replan_every == 1:
+                self.chunk = np.asarray([self.base(core)])
+            else:
+                self.chunk = self.base.predict_chunk(core)[:self.replan_every]
+            self.calls += 1
+        nominal, self.chunk = self.chunk[0], self.chunk[1:]
+        self.next_tick = tick + 1
         return corrected(nominal, self.residual(observation(core, nominal)))
 
     def close(self):

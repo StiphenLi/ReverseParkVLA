@@ -1,6 +1,7 @@
 param([string]$RunRoot='D:/ReversePark-VLA-surround',[int]$Steps=4000,[int]$ResidualSteps=10000,[switch]$ReuseCollections,[string]$LinuxStorage,
       [ValidateRange(1,65536)][int]$Batch=1, [int]$ExampleSeed=100000,
-      [ValidateSet('validation','test')][string]$Split='validation',
+      [ValidateSet('validation','test','challenge','pilot')][string]$Split='validation',
+      [ValidateRange(1,10)][int]$ReplanEvery=4,[string]$ResultRoot,
       [ValidateRange(0,2147483647)][int]$KeepPeriod=0,[ValidateRange(0,2147483647)][int]$CheckpointStep,
       [switch]$UseReleasedBase,[string]$Controller,
       [ValidateSet('Install','Demo','Evaluate','Collect','Prepare','Check','Train','Guided','CheckResidual','ValidateVisual','Residual')][string]$Stage='Prepare')
@@ -8,6 +9,7 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Set-Location (Join-Path $PSScriptRoot '..')
 $RunRoot=[IO.Path]::GetFullPath($RunRoot).Replace("\","/")
+if (!$ResultRoot) { $ResultRoot=$RunRoot }
 $env:PYTHONUTF8='1'
 $env:PYTHONDONTWRITEBYTECODE='1'
 $env:NO_PROXY="127.0.0.1,localhost,$env:NO_PROXY"
@@ -206,13 +208,20 @@ try {
             }
         }
         if (!(Test-Path -LiteralPath $Controller)) { throw 'Missing learned SAC controller' }
-        $mode=@('--guided',$Controller)
+        $mode=@('--guided',$Controller,'--replan-every',$ReplanEvery)
+        if ($Split -in 'challenge','pilot') { $mode+='--challenge' }
         if ($Stage -eq 'Demo') {
-            & $py -u -m parking.experiment evaluate --backend carla --policy pi05 --pi-port 8019 @mode --seed $ExampleSeed --episodes 1 --illustrate --out "$RunRoot/demo-$ExampleSeed"
+            & $py -u -m parking.experiment evaluate --backend carla --policy pi05 --pi-port 8019 @mode --seed $ExampleSeed --episodes 1 --illustrate --out "$ResultRoot/demo-$ExampleSeed"
         } else {
-            $start,$count=if ($Split -eq 'validation') {100000,20} else {2000000,30}
-            & $py -u -m parking.experiment evaluate --backend carla --policy pi05 --pi-port 8019 @mode --seed $start --episodes $count --out "$RunRoot/released-$Split"
-            & $py -u -m parking.report --run "$RunRoot/released-$Split"
+            $start,$count=switch ($Split) {
+                validation {100000,20}
+                test {2000000,30}
+                pilot {300000,8}
+                challenge {3000000,32}
+            }
+            & $py -u -m parking.experiment evaluate --backend carla --policy pi05 --pi-port 8019 @mode --seed $start --episodes $count --out "$ResultRoot/released-$Split"
+            & $py -u -m parking.report --run "$ResultRoot/released-$Split"
+            & $py -u -m parking.verify_run --run "$ResultRoot/released-$Split"
         }
         return
     }

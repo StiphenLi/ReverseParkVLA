@@ -8,6 +8,7 @@ L=2.65
 MAX_STEER=.58
 MAX_SPEED=1.35
 GOAL=np.array([0.,-3.05,math.pi/2])
+TARGET_CENTER = GOAL[:2] + np.array([0., 1.17])
 PROMPT="Reverse into the marked central bay and stop."
 BAY=np.array([[-1.48,-4.45],[1.48,-4.45],[1.48,.98],[-1.48,.98]])
 NEIGHBOURS=(-3.,3.)
@@ -123,8 +124,7 @@ class Parking:
         terminal=success or st.contact
         timeout=st.step>=230 and not terminal
         distance=float(np.linalg.norm(st.q[:2]-GOAL[:2]))
-        desired_center=GOAL[:2]+np.array([0,1.17])
-        center_error=float(np.linalg.norm(poly.mean(0)-desired_center))
+        center_error=float(np.linalg.norm(poly.mean(0)-TARGET_CENTER))
         return self.obs(),dict(success=success,collision=st.contact,timeout=timeout,
             terminal=terminal,distance_m=distance,center_error_m=center_error,
             heading_deg=float(np.rad2deg(heading)),steps=st.step,

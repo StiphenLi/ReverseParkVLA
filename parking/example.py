@@ -3,7 +3,7 @@
 import numpy as np
 
 from .artifacts import write_json
-from .core import BAY, DT
+from .core import BAY, DT, TARGET_CENTER
 from .visual_data import CAMERAS
 
 
@@ -56,8 +56,8 @@ class Rollout:
         fig.savefig(folder / "cameras.png", dpi=120)
         plt.close(fig)
 
-        fig, ax = plt.subplots(figsize=(10, 4.3), layout="constrained")
-        ax.set_aspect("equal", adjustable="datalim")
+        fig, ax = plt.subplots(figsize=(8.4, 5.6), layout="constrained")
+        ax.set_aspect("equal", adjustable="box")
         ax.set_facecolor("#f3f6f8")
         ax.grid(True, alpha=0.22)
         ax.set_axisbelow(True)
@@ -77,7 +77,8 @@ class Rollout:
                 )
             )
             ax.scatter(*centers[i], color=color, edgecolor="white", s=70, zorder=4)
-        ax.margins(0.12)
+        ax.scatter(*TARGET_CENTER, marker="+", c="#122434", s=140, zorder=5, label="Target")
+        ax.margins(0.07)
         ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False, title="Vehicle pose")
         ax.set(xlabel="x (m)", ylabel="y (m)")
         for spine in ax.spines.values():
@@ -89,6 +90,9 @@ class Rollout:
             {
                 "seed": result["seed"],
                 "policy": result["policy"],
+                "profile": result.get("profile", "standard"),
+                "visual_calls": result.get("visual_calls"),
+                "precision_steps": result.get("precision_steps"),
                 "success": bool(result["success"]),
                 "collision": bool(result["collision"]),
                 "timeout": bool(result["timeout"]),
